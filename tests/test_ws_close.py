@@ -231,7 +231,7 @@ def test_revoked_between_turns_never_resumes(fake_ws, fake_api, cfg_home, capsys
     assert load(fake_ws.url) is None
 
 
-def test_expired_again_on_resume_does_not_hang_or_exit(
+def test_expired_again_on_resume_is_auth_and_keeps_the_login(
     fake_ws, fake_api, cfg_home, capsys
 ) -> None:
     fake_ws.on_chat = _drop_once(4401, _EXPIRED)
@@ -241,8 +241,9 @@ def test_expired_again_on_resume_does_not_hang_or_exit(
 
     fake_ws.on_resume = drop_again
     save(fake_ws.url, {"refreshToken": "coco_cli_RT"})
-    assert _run(fake_ws, fake_api, ["hello", "/quit"]) == 0
-    assert "request interrupted; resend" in capsys.readouterr().err
+    assert _run(fake_ws, fake_api, ["hello", "/quit"]) == Exit.AUTH
+    assert _refreshes(fake_api) == 2
+    assert "coco login" in capsys.readouterr().err
     assert load(fake_ws.url) is not None  # expiry is not revocation
 
 

@@ -147,8 +147,11 @@ def test_ctrl_c_cancel_with_expiry_keeps_resume_cursor_and_refreshes(
     save(fake_ws.url, {"refreshToken": "coco_cli_RT"})
     repl, status = _cancelled_turn(fake_ws, fake_api, on_cancel)
     assert status is None
-    assert repl._resume == ("S1", 1)
-    assert repl._after_expiry and repl._expiries == 1
+    assert repl._expiries == 1
+    assert len([r for r in fake_api.requests if r["path"] == "/api/auth/cli/refresh"]) == 2
+    assert [c["frames"] for c in fake_ws.conns[1:]] == [
+        [{"type": "resume", "session_token": "S1", "last_seq": 1}]
+    ]  # cursor kept, session resumed and drained before the next prompt
     assert "connection lost" not in capsys.readouterr().err
 
 
@@ -162,7 +165,9 @@ def test_ctrl_c_cancel_with_1011_keeps_backoff_and_cursor(
     repl, status = _cancelled_turn(fake_ws, fake_api, on_cancel)
     assert status is None
     assert repl._unavailable == 1
-    assert repl._resume == ("S1", 1)
+    assert [c["frames"] for c in fake_ws.conns[1:]] == [
+        [{"type": "resume", "session_token": "S1", "last_seq": 1}]
+    ]
 
 
 def test_close_reason_is_read_while_the_socket_is_still_closing() -> None:
@@ -206,3 +211,84 @@ def test_revoked_never_deletes_a_login_saved_after_the_check(
     ).run()
     assert code != 0
     assert load(fake_ws.url)["refreshToken"] == "coco_cli_NEW"
+
+
+def test_send_that_raises_after_writing_is_never_resent(
+    fake_ws, fake_api, cfg_home, capsys, monkeypatch
+) -> None:
+    from coco.ws_client import WsClient, WsClosed
+
+    real_send = WsClient.send
+
+    async def write_then_fail(self, frame: dict) -> None:
+        await real_send(self, frame)
+        if frame.get("type") == "chat":
+            raise WsClosed("connection closed")
+
+    monkeypatch.setattr(WsClient, "send", write_then_fail)
+    save(fake_ws.url, {"refreshToken": "coco_cli_RT"})
+    assert _turn_once(_repl(fake_ws, fake_api)) is None
+    assert len([f for c in fake_ws.conns for f in c["frames"] if f.get("type") == "chat"]) == 1
+    assert _INTERRUPTED in capsys.readouterr().err
+
+
+def test_second_close_during_the_idle_drain_is_retried_before_the_next_prompt(
+    fake_ws, fake_api, cfg_home, capsys
+) -> None:
+    state = {"chat": 0, "resume": 0}
+
+    async def on_chat(ws, _frame: dict) -> None:
+        state["chat"] += 1
+        if state["chat"] == 1:
+            await ws.send(json.dumps({"type": "token", "content": "hi ", "seq": 1}))
+            await ws.close(1012)
+            return
+        await ws.send(json.dumps({"type": "complete", "conversationId": "C1", "message": "second answer", "seq": 9}))
+
+    async def on_resume(ws, _frame: dict) -> None:
+        state["resume"] += 1
+        if state["resume"] == 1:
+            await ws.close(1012)  # the drain loses its socket
+            return
+        await ws.send(json.dumps({"type": "complete", "conversationId": "C1", "message": "STALE", "seq": 2}))
+
+    fake_ws.on_chat = on_chat
+    fake_ws.on_resume = on_resume
+    save(fake_ws.url, {"refreshToken": "coco_cli_RT"})
+    lines = iter(["hello", "again", "/quit"])
+    code = Repl(
+        fake_ws.url,
+        read_line=lambda _p: next(lines),
+        access=AccessToken(fake_api.url, "coco_cli_RT"),
+    ).run()
+    assert code == 0
+    captured = capsys.readouterr()
+    assert "second answer" in captured.out
+    assert "STALE" not in captured.out
+
+
+def test_drained_resume_rejection_does_not_swallow_the_next_turns_error(
+    fake_ws, fake_api, cfg_home, capsys
+) -> None:
+    state = {"chat": 0}
+
+    async def on_chat(ws, _frame: dict) -> None:
+        state["chat"] += 1
+        if state["chat"] == 1:
+            await ws.send(json.dumps({"type": "token", "content": "hi ", "seq": 1}))
+            await ws.close(1012)
+            return
+        await ws.send(json.dumps({"type": "error", "message": "scope mismatch", "seq": 2}))
+        await ws.send(json.dumps({"type": "complete", "conversationId": "C1", "message": "after", "seq": 3}))
+
+    fake_ws.on_chat = on_chat
+    fake_ws.expire_resume = True  # the eager resume is rejected and drained
+    save(fake_ws.url, {"refreshToken": "coco_cli_RT"})
+    lines = iter(["hello", "again", "/quit"])
+    code = Repl(
+        fake_ws.url,
+        read_line=lambda _p: next(lines),
+        access=AccessToken(fake_api.url, "coco_cli_RT"),
+    ).run()
+    assert code == 0
+    assert "error: scope mismatch" in capsys.readouterr().err

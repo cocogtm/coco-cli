@@ -28,6 +28,8 @@ _EXPIRED = "Your CLI login expired or was revoked. Run `coco login`."
 _REJECTED = "authentication rejected; run `coco login`"
 _REVOKED = "Your CLI login was revoked. Run `coco login`."
 _UNAVAILABLE = "login check unavailable; try again shortly"
+_IDLE_REFRESH = 600  # seconds of JWT left below which an idle session refreshes
+_SEND_REFRESH = 300  # ... and below which a chat is not sent on the old socket
 _BACKOFF = (1, 2, 4)  # seconds before each retry after a 1011 `auth check unavailable`
 
 # S5 replaces this with in-terminal cards
@@ -115,6 +117,10 @@ class Repl:
                     try:
                         if self._reported != "blocked":
                             self._report("idle")
+                        status = runner.run(self._refresh_if_low(_IDLE_REFRESH))
+                        if status is not None:
+                            code = status
+                            break
                         line = self.read_line("> ")
                     except (KeyboardInterrupt, EOFError):
                         out("")
@@ -168,6 +174,8 @@ class Repl:
         while plain_drops < 3:
             try:
                 status = await self._open()
+                if status is None and not sent:
+                    status = await self._refresh_if_low(_SEND_REFRESH)
             except asyncio.CancelledError:
                 return None
             if status is not None:
@@ -176,8 +184,8 @@ class Repl:
             self._resume_sent = False
             try:
                 if not sent:
+                    sent = True  # a send that raises may already have written it: never resend
                     await self._client.send(frame)
-                    sent = True
                     self._started = True
                     self._new_chat = False
                 await self._read_until_end(resume_pending=resume_sent)
@@ -224,19 +232,35 @@ class Repl:
         if client is not None and isinstance(client.session_token, str):
             self._resume = (client.session_token, client.last_seq)
 
+    async def _refresh_if_low(self, floor: float) -> int | None:
+        """Swap to a fresh JWT before the old one lapses: same refresh and resume as a 4401."""
+        client = self._client
+        if client is None or client.closed or self.access.seconds_left() >= floor:
+            return None
+        self.access.invalidate()
+        self._after_expiry = True  # a refresh the server rejects means revoked, as after a 4401
+        self._keep_cursor()
+        await self._drop()
+        return await self._reconnect_idle()
+
     async def _reconnect_idle(self) -> int | None:
-        """Resume the session after an interrupted turn; replay frames belong to the dead turn."""
-        status = await self._open()
-        if status is not None:
-            return status
-        # ponytail: quiet-window drain, the server sends no end-of-replay marker
-        while True:
-            try:
-                await asyncio.wait_for(self._client.recv(), 0.3)
-            except LoginRevoked:
-                return await self._revoked()
-            except (TimeoutError, WsError, AuthRejected):
-                return None
+        """Resume the session while no turn is active; replay frames belong to the dead turn."""
+        for _ in range(3):  # a socket that closes again while draining is reopened
+            status = await self._open()
+            if status is not None:
+                return status
+            self._resume_sent = False  # the replay is drained here, not by the next turn
+            # ponytail: quiet-window drain, the server sends no end-of-replay marker
+            while True:
+                try:
+                    await asyncio.wait_for(self._client.recv(), 0.3)
+                except LoginRevoked:
+                    return await self._revoked()
+                except TimeoutError:
+                    return None
+                except (WsError, AuthRejected):
+                    break
+        return None
 
     def _report(self, state: str) -> None:
         if state == self._reported:
@@ -320,9 +344,12 @@ class Repl:
             status = await self._on_auth_close(exc)  # refresh / backoff, as in a turn
             self._keep_cursor()
             await self._drop()
-            return status
+            if status is not None:
+                return status
+            return await self._reconnect_idle()
         except WsClosed:
             err("connection lost")
+            self._keep_cursor()
             await self._drop()
         except WsError as exc:
             err(str(exc))

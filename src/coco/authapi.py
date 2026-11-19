@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import http.client
 import json
 import re
@@ -125,6 +126,21 @@ def revoke(app: str, login_id: str, access_token: str) -> dict:
     )
 
 
+def _jwt_exp(token: str) -> float | None:
+    """`exp` of our own access JWT; no signature check, it is only a refresh hint."""
+    parts = token.split(".")
+    if len(parts) != 3:
+        return None
+    try:
+        payload = json.loads(base64.urlsafe_b64decode(parts[1] + "=" * (-len(parts[1]) % 4)))
+    except (ValueError, UnicodeError):
+        return None
+    exp = payload.get("exp") if isinstance(payload, dict) else None
+    if isinstance(exp, bool) or not isinstance(exp, (int, float)):
+        return None
+    return float(exp)
+
+
 class AccessToken:
     def __init__(self, app: str, refresh_token: str, clock=time.time) -> None:
         self.app = app
@@ -144,6 +160,16 @@ class AccessToken:
             raise ApiError("invalid response") from None
         self._token = token
         self._expiry = self.clock() + expires_in
+
+    def seconds_left(self) -> float:
+        """Lifetime left on the cached JWT: its own `exp`, else the server's `expiresIn`."""
+        token = self._token
+        if token is None:
+            return 0.0
+        exp = _jwt_exp(token)
+        if exp is None:
+            return self._expiry - self.clock()
+        return exp - self.clock()
 
     def invalidate(self) -> None:
         """Drop the cached access token so the next get() refreshes it."""
