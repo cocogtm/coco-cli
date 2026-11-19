@@ -77,6 +77,7 @@ class Repl:
         self._resume: tuple[str, int] | None = None
         self._resume_sent = False
         self._new_chat = False
+        self._first_chat = False
         self._reported: str | None = None
         self._streamed = False
         self._got_frame = False
@@ -140,6 +141,7 @@ class Repl:
     async def _turn(self, text: str) -> int | None:
         frame = self._chat_frame(text)
         self._new_chat = bool(frame.get("startNew"))
+        self._first_chat = self._new_chat
         self._streamed = False
         sent = False
         self._got_frame = False
@@ -180,6 +182,8 @@ class Repl:
                         await self._drop()
                         continue
                     err("request interrupted; resend")
+                    if not self.conversation_id and self._first_chat:
+                        self._started = False  # resend must start a new conversation
                     await self._drop()
                     return None
                 if client is not None and isinstance(client.session_token, str):
@@ -193,6 +197,7 @@ class Repl:
                 return _exit_for(exc)
             return None
         err("connection lost")
+        self._resume = None
         await self._drop()
         return None
 
@@ -332,7 +337,7 @@ class Repl:
             if kind == "cancelled":
                 out("cancelled")
                 return
-            if kind in _BLOCKED_KINDS or kind in _LINK_KINDS:
+            if isinstance(kind, str) and (kind in _BLOCKED_KINDS or kind in _LINK_KINDS):
                 if kind in _BLOCKED_KINDS:
                     self._report("blocked")
                 out(f"{kind}: answer in the web app: {self._card_url(frame)}")
