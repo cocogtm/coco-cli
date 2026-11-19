@@ -58,6 +58,16 @@ _UNAVAILABLE_REASON = "auth check unavailable"
 _ACCESS_TOKEN = re.compile(r"[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*")
 
 
+def _classify(code: int | None, reason: str) -> WsError | AuthRejected | None:
+    if code == 4401:
+        if reason == _EXPIRED_REASON:
+            return TokenExpired("connection closed")
+        return LoginRevoked()  # unknown reasons fail closed
+    if code == 1011 and reason == _UNAVAILABLE_REASON:
+        return AuthUnavailable("connection closed")
+    return None
+
+
 def build_ws_url(app: str) -> str:
     base = app.rstrip("/")
     if base.startswith("https://"):
@@ -199,6 +209,13 @@ class WsClient:
         except Exception:  # noqa: BLE001
             return
 
+    def close_error(self) -> WsError | AuthRejected | None:
+        """The v1.2 auth close the server already sent on this socket, if any."""
+        ws = self._ws
+        if ws is None:
+            return None
+        return _classify(ws.close_code, ws.close_reason or "")
+
     def _apply(self, frame: dict) -> None:
         kind = frame.get("type")
         if kind == "session":
@@ -217,10 +234,7 @@ class WsClient:
 
     def _raise_closed(self, exc: ConnectionClosed) -> None:
         rcvd = exc.rcvd
-        if rcvd is not None and rcvd.code == 4401:
-            if rcvd.reason == _EXPIRED_REASON:
-                raise TokenExpired("connection closed") from None
-            raise LoginRevoked() from None
-        if rcvd is not None and rcvd.code == 1011 and rcvd.reason == _UNAVAILABLE_REASON:
-            raise AuthUnavailable("connection closed") from None
+        found = _classify(None if rcvd is None else rcvd.code, "" if rcvd is None else rcvd.reason)
+        if found is not None:
+            raise found from None
         raise WsClosed("connection closed") from None

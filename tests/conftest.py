@@ -241,12 +241,12 @@ def fake_ws():
         finally:
             loop.close()
 
-    def close_all() -> None:
+    def close_all(code: int = 1000, reason: str = "") -> None:
         async def _close() -> None:
             for ws in list(live):
                 ws.close_timeout = 0.2
                 try:
-                    await ws.close(1000)
+                    await ws.close(code, reason)
                 except Exception:  # noqa: BLE001, S112
                     continue
 

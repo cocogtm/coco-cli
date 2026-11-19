@@ -151,3 +151,101 @@ def test_unavailable_mid_turn_reconnects_and_resumes(
     assert fake_ws.conns[1]["frames"][0]["type"] == "resume"
     assert _refreshes(fake_api) == 1
     assert "hi there" in capsys.readouterr().out
+
+
+def test_revoked_between_turns_never_resumes(fake_ws, fake_api, cfg_home, capsys) -> None:
+    save(fake_ws.url, {"refreshToken": "coco_cli_RT"})
+    lines = iter(["hello", "again", "/quit"])
+
+    def read_line(_p: str) -> str:
+        line = next(lines)
+        if line == "again":
+            fake_ws.close_all(4401, _REVOKED)
+        return line
+
+    code = Repl(
+        fake_ws.url, read_line=read_line, access=AccessToken(fake_api.url, "coco_cli_RT")
+    ).run()
+    assert code == Exit.AUTH
+    assert len(fake_ws.conns) == 1
+    assert "resume" not in [f.get("type") for c in fake_ws.conns for f in c["frames"]]
+    assert "coco login" in capsys.readouterr().err
+    assert load(fake_ws.url) is None
+
+
+def test_expired_twice_in_one_turn_is_auth(fake_ws, fake_api, cfg_home, capsys) -> None:
+    fake_ws.on_chat = _drop_once(4401, _EXPIRED)
+
+    async def drop_again(ws, _frame: dict) -> None:
+        await ws.close(4401, _EXPIRED)
+
+    fake_ws.on_resume = drop_again
+    save(fake_ws.url, {"refreshToken": "coco_cli_RT"})
+    assert _run(fake_ws, fake_api, ["hello", "/quit"]) == Exit.AUTH
+    assert _refreshes(fake_api) == 2
+    assert "coco login" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("status", [503, 401])
+def test_refresh_failure_after_expiry_is_auth(
+    fake_ws, fake_api, cfg_home, capsys, status
+) -> None:
+    fake_ws.on_chat = _drop_once(4401, _EXPIRED)
+    calls = {"n": 0}
+
+    def refresh(_req: dict):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return 200, {"token": "jwt2.payload.sig", "expiresIn": 900}
+        return status, {"error": "nope"}
+
+    fake_api.handlers["/api/auth/cli/refresh"] = refresh
+    save(fake_ws.url, {"refreshToken": "coco_cli_RT"})
+    assert _run(fake_ws, fake_api, ["hello", "/quit"]) == Exit.AUTH
+
+
+def test_unavailable_persistent_mid_stream_exits_nonzero(
+    fake_ws, fake_api, cfg_home, capsys
+) -> None:
+    fake_ws.on_chat = _drop_once(1011, _UNAVAILABLE)
+
+    async def drop_again(ws, _frame: dict) -> None:
+        await ws.close(1011, _UNAVAILABLE)
+
+    fake_ws.on_resume = drop_again
+    save(fake_ws.url, {"refreshToken": "coco_cli_RT"})
+    assert _run(fake_ws, fake_api, ["hello", "/quit"]) == Exit.BACKEND
+    assert len(_chats(fake_ws)) == 1
+    assert "unavailable" in capsys.readouterr().err
+    assert load(fake_ws.url) is not None
+
+
+def test_expired_before_first_frame_refreshes_and_resumes(
+    fake_ws, fake_api, cfg_home, capsys
+) -> None:
+    state = {"n": 0}
+
+    async def on_chat(ws, _frame: dict) -> None:
+        state["n"] += 1
+        await ws.close(4401, _EXPIRED)
+
+    fake_ws.on_chat = on_chat
+    fake_ws.on_resume = _finish
+    save(fake_ws.url, {"refreshToken": "coco_cli_RT"})
+    assert _run(fake_ws, fake_api, ["hello", "/quit"]) == 0
+    assert len(_chats(fake_ws)) == 1
+    assert fake_ws.conns[1]["frames"][0]["type"] == "resume"
+    assert "there" in capsys.readouterr().out
+
+
+def test_revoke_keeps_a_newer_login_from_another_terminal(
+    fake_ws, fake_api, cfg_home
+) -> None:
+    async def on_chat(ws, _frame: dict) -> None:
+        save(fake_ws.url, {"refreshToken": "coco_cli_NEW"})
+        await ws.close(4401, _REVOKED)
+
+    fake_ws.on_chat = on_chat
+    save(fake_ws.url, {"refreshToken": "coco_cli_RT"})
+    assert _run(fake_ws, fake_api, ["hello"]) == Exit.AUTH
+    assert load(fake_ws.url)["refreshToken"] == "coco_cli_NEW"

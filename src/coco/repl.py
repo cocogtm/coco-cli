@@ -87,6 +87,9 @@ class Repl:
         self._reported: str | None = None
         self._streamed = False
         self._got_frame = False
+        self._expiries = 0
+        self._unavailable = 0
+        self._after_expiry = False
 
     def run(self) -> int:
         entry = creds.load(self.app)
@@ -151,7 +154,10 @@ class Repl:
         self._streamed = False
         sent = False
         self._got_frame = False
-        for _attempt in range(3):
+        self._expiries = self._unavailable = 0
+        self._after_expiry = False
+        plain_drops = 0
+        while plain_drops < 3:
             try:
                 status = await self._open()
             except asyncio.CancelledError:
@@ -178,13 +184,19 @@ class Repl:
             except AuthRejected:
                 return await self._interrupted()
             except WsClosed as exc:
-                if isinstance(exc, TokenExpired):
-                    self.access.invalidate()  # one refresh per close, on the reconnect
+                auth_close = isinstance(exc, (TokenExpired, AuthUnavailable))
+                if auth_close:
+                    status = await self._on_auth_close(exc)
+                    if status is not None:
+                        return status
+                else:
+                    plain_drops += 1
                 client = self._client
                 if sent:
-                    # resume only when the server provably saw the chat; never resend it
+                    # resume only when the server provably saw the chat; never resend it.
+                    # A clean v1.2 auth close proves the socket was alive, so resume then too.
                     if (
-                        self._got_frame
+                        (self._got_frame or auth_close)
                         and client is not None
                         and isinstance(client.session_token, str)
                     ):
@@ -225,6 +237,12 @@ class Repl:
             await asyncio.sleep(0.05)
         if client is not None and not client.closed:
             return None
+        if client is not None:
+            pending = client.close_error()  # closed between turns with a v1.2 reason
+            if pending is not None:
+                status = await self._on_auth_close(pending)
+                if status is not None:
+                    return status
         if (
             client is not None
             and client.closed
@@ -237,27 +255,16 @@ class Repl:
         self._resume = None
         new_chat = self._new_chat
         attempt = 0
-        unavailable = 0
         while True:
             try:
                 await self._client.connect(resume=resume, new_chat=new_chat)
                 self._resume_sent = resume is not None
                 return None
-            except LoginRevoked:
-                return await self._revoked()
-            except TokenExpired:
-                attempt += 1
-                if attempt >= 2:
-                    return await self._revoked()
-                self.access.invalidate()
+            except (LoginRevoked, TokenExpired, AuthUnavailable) as exc:
+                status = await self._on_auth_close(exc)
+                if status is not None:
+                    return status
                 await self._client.close()
-            except AuthUnavailable:
-                await self._client.close()
-                if unavailable >= len(_BACKOFF):
-                    err(_UNAVAILABLE)
-                    return Exit.BACKEND
-                await asyncio.sleep(_BACKOFF[unavailable])
-                unavailable += 1
             except AuthRejected:
                 attempt += 1
                 if attempt >= 2:
@@ -272,6 +279,9 @@ class Repl:
                 err(str(exc))
                 return Exit.AUTH
             except (ApiError, WsError) as exc:
+                if self._after_expiry and isinstance(exc, (ApiError, ApiTimeout)):
+                    err(_REJECTED)  # the refresh behind a Token expired close failed
+                    return Exit.AUTH
                 err(str(exc))
                 return _exit_for(exc)
 
@@ -295,10 +305,31 @@ class Repl:
             err(str(exc))
         return None
 
+    async def _on_auth_close(self, exc: BaseException) -> int | None:
+        """Contract v1.2 closes: an exit status ends the run, None means reconnect."""
+        if isinstance(exc, LoginRevoked):
+            return await self._revoked()
+        if isinstance(exc, TokenExpired):
+            self._expiries += 1
+            if self._expiries >= 2:  # one refresh per close; a fresh token that expires is auth
+                return await self._revoked()
+            self.access.invalidate()
+            self._after_expiry = True
+            return None
+        if self._unavailable >= len(_BACKOFF):
+            await self._drop()
+            err(_UNAVAILABLE)
+            return Exit.BACKEND
+        await asyncio.sleep(_BACKOFF[self._unavailable])
+        self._unavailable += 1
+        return None
+
     async def _revoked(self) -> int:
         """Stop for good: no retry, no refresh; the stored login is useless now."""
         await self._drop()
-        creds.delete(self.app)
+        stored = creds.load(self.app)
+        if isinstance(stored, dict) and stored.get("refreshToken") == self.access.refresh_token:
+            creds.delete(self.app)  # not a newer login another terminal just saved
         err(_REVOKED)
         return Exit.AUTH
 
