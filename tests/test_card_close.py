@@ -103,3 +103,34 @@ def test_each_answer_goes_to_the_card_shown(fake_ws, fake_api, cfg_home) -> None
     assert _run(fake_ws, fake_api, ["hello", "y", "n", "/quit"]) == Exit.OK
     got = {a["taskId"]: a["approved"] for a in _answers(fake_ws)}
     assert got == {"T1": True, "T2": False}
+
+
+def test_line_typed_at_a_cancelled_card_prompt_reaches_the_next_prompt(cfg_home) -> None:
+    import asyncio
+    import threading
+
+    gate = threading.Event()
+    reading = threading.Event()
+
+    def read_line(prompt: str) -> str:
+        reading.set()
+        gate.wait(5)
+        return "hello after ctrl-c"
+
+    repl = Repl("http://127.0.0.1:1", read_line=read_line, interactive=True)
+
+    async def scenario() -> str:
+        task = asyncio.ensure_future(repl._card("approval_needed", _CARD))
+        while not reading.is_set():
+            await asyncio.sleep(0.01)
+        task.cancel()  # Ctrl-C at the card prompt
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+        waiter = asyncio.ensure_future(repl._prompt())
+        await asyncio.sleep(0.05)
+        gate.set()  # the user now types the next line
+        return await asyncio.wait_for(waiter, 3)
+
+    assert asyncio.run(scenario()) == "hello after ctrl-c"

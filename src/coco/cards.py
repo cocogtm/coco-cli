@@ -181,7 +181,7 @@ def _clarify(frame: dict, ask) -> dict:
         answer = _read(ask, "answer (/skip to decline): ")
         if answer == "/skip":
             return approval_response_frame(tid, False)
-        if answer.isdigit() and 1 <= int(answer) <= len(options):
+        if answer.isdecimal() and 1 <= int(answer) <= len(options):
             answer = options[int(answer) - 1]
         if answer:
             return approval_response_frame(tid, True, answer)
@@ -253,7 +253,7 @@ def approval_batch_ready(frame: dict, ask, st: Turn) -> list[dict] | None:
     replies = []
     for index, member in enumerate(live):
         last = index == len(live) - 1
-        if member in clarify and not reject_only and (approve or not plain):
+        if member in clarify and not reject_only:
             replies.append(_clarify(member, ask))  # an answer must come from the user
             continue
         replies.append(
@@ -303,7 +303,7 @@ def _nonempty(ask, prompt: str) -> str:
 def _number(ask, prompt: str, low: int, high: int) -> int:
     while True:
         answer = _read(ask, prompt)
-        if answer.isdigit() and low <= int(answer) <= high:
+        if answer.isdecimal() and low <= int(answer) <= high:
             return int(answer)
 
 
@@ -444,7 +444,11 @@ def strategy_draft(frame: dict, ask, st: Turn) -> list[dict] | None:
             for item in items:
                 out(f"  - {_clip(_item(item), 200)}")
     modes = {"r": "run_now", "m": "monitor", "l": "not_now", "n": "n"}
-    choice, note = _decide(ask, "[r]un now / [m]onitor / [l]ater / [n]o (+note): ", modes)
+    while True:
+        choice, note = _decide(ask, "[r]un now / [m]onitor / [l]ater / [n]o (+reason for n): ", modes)
+        if choice == "n" or not note:
+            break
+        out("a note is only sent with n; answer again")
     if choice == "n":
         return [approval_response_frame(tid, False, note or None, True)]
     return [approval_response_frame(tid, True, activation_mode=choice)]

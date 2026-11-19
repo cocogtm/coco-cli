@@ -92,6 +92,10 @@ class Repl:
         self._revoked_message = _REVOKED
         self._hinted = False
         self._prompt_thread: threading.Thread | None = None
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._reading = False  # a card reader is blocked on stdin
+        self._orphan_wait: asyncio.Future | None = None
+        self._carry: tuple[bool, object] | None = None  # a line read for a cancelled card
         self._turn_state = cards.Turn()
         self._cancelling = False
         self._owed: str | None = None
@@ -101,11 +105,37 @@ class Repl:
 
     async def _prompt(self) -> str:
         """read_line on a daemon thread, so the loop keeps parsing the socket while the prompt waits."""
+        if self._carry is not None:  # typed at an abandoned card prompt: it is the next prompt's line
+            failed, value = self._carry
+            self._carry = None
+            if failed:
+                raise value  # type: ignore[misc]
+            return value  # type: ignore[return-value]
+        if self._reading:  # that stale reader still owns stdin; its next line is ours
+            self._orphan_wait = asyncio.get_running_loop().create_future()
+            return await self._orphan_wait
         return await self._on_thread(lambda: self.read_line("> "))
+
+    def _orphaned(self, failed: bool, value: object) -> None:
+        """Runs on the stale card thread: hand what it read to the prompt, never drop it."""
+        loop = self._loop
+
+        def put() -> None:
+            self._reading = False
+            wait, self._orphan_wait = self._orphan_wait, None
+            if wait is not None and not wait.done():
+                (wait.set_exception if failed else wait.set_result)(value)
+            else:
+                self._carry = (failed, value)
+
+        try:
+            loop.call_soon_threadsafe(put)  # type: ignore[union-attr]
+        except RuntimeError:  # the loop is gone: nobody is waiting
+            pass
 
     async def _on_thread(self, fn):
         """Run a blocking call on the daemon thread prompt_blocked() watches (card answers use it too)."""
-        loop = asyncio.get_running_loop()
+        loop = self._loop = asyncio.get_running_loop()
         fut: asyncio.Future = loop.create_future()
 
         def deliver(setter, value) -> None:
@@ -591,9 +621,19 @@ class Repl:
         if stale():
             raise cards.Abort
         self._report("blocked")
-        line = self.read_line(prompt)
+        self._reading = True
+        try:
+            line = self.read_line(prompt)
+        except BaseException as exc:
+            if stale():
+                self._orphaned(True, exc)
+                raise cards.Abort from None
+            self._reading = False
+            raise
         if stale():
+            self._orphaned(False, line)
             raise cards.Abort
+        self._reading = False
         return line
 
     async def _card(self, kind: str, frame: dict) -> None:

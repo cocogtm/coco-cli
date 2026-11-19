@@ -238,3 +238,28 @@ def test_every_printed_card_field_is_redacted(drive, capsys) -> None:
     shown = capsys.readouterr().out
     for leak in ("p1xx", "t2xx", "s3xx", "k4xx", "p5xx", "t6xx", "p7xx", "p8xx", "t9xx", "pAxx", "sBxx"):
         assert leak not in shown
+
+
+def test_superscript_digit_is_not_a_number_and_never_crashes() -> None:
+    from coco import cards
+
+    lines = iter(["²", "1"])
+    frame = {"taskId": "T1", "toolArgs": {"choices": ["a", "b"]}}
+    reply = cards._clarify(frame, lambda _p: next(lines))
+    assert reply["responseText"] == "²" or reply["responseText"] == "a"
+
+
+def test_declined_mixed_batch_still_asks_the_clarification_itself() -> None:
+    from coco import cards
+
+    st = cards.Turn()
+    plain = {"type": "approval_needed", "taskId": "P", "toolName": "hubspot_create_note",
+             "description": "d", "payload": {"type": "hubspot_write"}}
+    clar = {"type": "approval_needed", "taskId": "C", "toolName": "clarify", "description": "q",
+            "toolArgs": {"choices": ["x"]}}
+    st.pending = {"P": plain, "C": clar}
+    lines = iter(["n", "1"])
+    replies = cards.approval_batch_ready({"taskIds": ["P", "C"]}, lambda _p: next(lines), st)
+    by_id = {r["taskId"]: r for r in replies}
+    assert by_id["P"]["approved"] is False
+    assert by_id["C"]["approved"] is True and by_id["C"]["responseText"] == "x"
