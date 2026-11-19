@@ -53,13 +53,9 @@ def _visible_message(message: str | None) -> str:
     if not isinstance(message, str):
         return ""
     stripped = "".join(ch for ch in message if unicodedata.category(ch) != "Cc")
-    if len(stripped) <= _MASK_WINDOW:
-        return redact_text(stripped)[:200]
-    # Bound the regex input; the cut tail is untrustworthy, so drop an unclosed
-    # session_token value and any trailing token-like run (a JWT cut mid-way).
-    masked = redact_text(stripped[:_MASK_WINDOW])
-    masked = re.sub(r'("session_token"\s*:\s*")[^"]*$', r'\1***"', masked)
-    return re.sub(r"[\w.-]*$", "", masked)[:200]
+    if len(stripped) > _MASK_WINDOW:
+        return ""  # oversized server text is never shown; masking it is unbounded and lossy
+    return redact_text(stripped)[:200]
 
 
 def _has_text(message: str | None) -> bool:

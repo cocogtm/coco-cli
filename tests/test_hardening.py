@@ -256,9 +256,7 @@ def test_masking_long_candidate_prefixes_is_fast() -> None:
 
 def test_long_jwt_tail_beyond_window_never_leaks() -> None:
     jwt = "eyJhbGciOi." + "a" * 2500 + ".sig"
-    text = authapi._visible_message("denied " + jwt)
-    assert "eyJ" not in text
-    assert "denied" in text
+    assert authapi._visible_message("denied " + jwt) == ""
 
 
 def test_controls_do_not_consume_message_window() -> None:
@@ -289,8 +287,7 @@ def test_masked_keys_do_not_collide_or_stall() -> None:
 
 
 def test_cut_session_token_value_with_space_is_masked() -> None:
-    text = authapi._visible_message('x "session_token":"abc secret' + "y" * 3000)
-    assert "abc" not in text and "secret" not in text
+    assert authapi._visible_message('x "session_token":"abc secret' + "y" * 3000) == ""
 
 
 def test_403_long_unbroken_message_is_backend_error(fake_api, cfg_home) -> None:
