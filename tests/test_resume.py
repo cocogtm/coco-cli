@@ -96,3 +96,53 @@ def test_resume_mid_turn_does_not_resend_chat(fake_ws, fake_api, cfg_home, capsy
         "session_token": "S1",
         "last_seq": 1,
     }
+
+
+def test_close_before_any_frame_never_resends(fake_ws, fake_api, cfg_home, capsys) -> None:
+    import asyncio
+
+    save(fake_ws.url, {"refreshToken": "coco_cli_RT"})
+
+    async def on_chat(ws, _frame: dict) -> None:
+        await ws.close(1012)
+
+    fake_ws.on_chat = on_chat
+    repl = Repl(
+        fake_ws.url,
+        read_line=lambda _prompt: "hello",
+        access=AccessToken(fake_api.url, "coco_cli_RT"),
+    )
+
+    async def go() -> int | None:
+        try:
+            return await asyncio.wait_for(repl._turn("hello"), 5)
+        finally:
+            await repl._drop()
+
+    assert asyncio.run(go()) is None
+    chats = [f for c in fake_ws.conns for f in c["frames"] if f.get("type") == "chat"]
+    assert len(chats) == 1
+    assert "resend" in capsys.readouterr().err
+
+
+def test_rejected_resume_mid_turn_prints_resend_hint(
+    fake_ws, fake_api, cfg_home, capsys
+) -> None:
+    save(fake_ws.url, {"refreshToken": "coco_cli_RT"})
+
+    async def on_chat(ws, _frame: dict) -> None:
+        await ws.send(json.dumps({"type": "token", "content": "hi ", "seq": 1}))
+        await ws.close(1012)
+
+    fake_ws.on_chat = on_chat
+    fake_ws.expire_resume = True
+    lines = iter(["hello", "/quit"])
+    code = Repl(
+        fake_ws.url,
+        read_line=lambda _prompt: next(lines),
+        access=AccessToken(fake_api.url, "coco_cli_RT"),
+    ).run()
+    assert code == 0
+    err = capsys.readouterr().err
+    assert "resend" in err
+    assert "session expired" not in err.lower()

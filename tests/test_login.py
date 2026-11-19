@@ -331,3 +331,30 @@ def test_whoami_prints_email_and_sub(fake_api, cfg_home, capsys) -> None:
     text = capsys.readouterr().out
     assert "email: a@b.co" in text
     assert "sub: u1" in text
+
+
+def test_logout_deletes_credentials_when_revoke_times_out(
+    fake_api, cfg_home, capsys, monkeypatch
+) -> None:
+    import time
+
+    from coco import authapi
+
+    app = fake_api.url
+    save(app, {"refreshToken": "rt1", "loginId": "L1", "name": "ada"})
+
+    class ShortOpener:
+        def open(self, request, timeout=None):
+            return authapi._OPENER_REAL.open(request, timeout=0.2)
+
+    monkeypatch.setattr(authapi, "_OPENER_REAL", authapi._OPENER, raising=False)
+    monkeypatch.setattr(authapi, "_OPENER", ShortOpener())
+
+    def slow_revoke(_request: dict) -> tuple[int, dict]:
+        time.sleep(1)
+        return 200, {}
+
+    fake_api.handlers["/api/auth/cli/logins/{login_id}/revoke"] = slow_revoke
+    assert logout(app) == 0
+    assert load(app) is None
+    assert "revoke failed" in capsys.readouterr().err
