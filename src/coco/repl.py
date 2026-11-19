@@ -193,10 +193,9 @@ class Repl:
                     plain_drops += 1
                 client = self._client
                 if sent:
-                    # resume only when the server provably saw the chat; never resend it.
-                    # A clean v1.2 auth close proves the socket was alive, so resume then too.
+                    # resume only when the server provably saw the chat; never resend it
                     if (
-                        (self._got_frame or auth_close)
+                        self._got_frame
                         and client is not None
                         and isinstance(client.session_token, str)
                     ):
@@ -311,8 +310,10 @@ class Repl:
             return await self._revoked()
         if isinstance(exc, TokenExpired):
             self._expiries += 1
-            if self._expiries >= 2:  # one refresh per close; a fresh token that expires is auth
-                return await self._revoked()
+            if self._expiries >= 2:  # one refresh per close; keep the refresh token
+                await self._drop()
+                err(_REJECTED)
+                return Exit.AUTH
             self.access.invalidate()
             self._after_expiry = True
             return None

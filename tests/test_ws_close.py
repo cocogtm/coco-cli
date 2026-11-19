@@ -184,6 +184,7 @@ def test_expired_twice_in_one_turn_is_auth(fake_ws, fake_api, cfg_home, capsys) 
     assert _run(fake_ws, fake_api, ["hello", "/quit"]) == Exit.AUTH
     assert _refreshes(fake_api) == 2
     assert "coco login" in capsys.readouterr().err
+    assert load(fake_ws.url) is not None  # expiry is not revocation
 
 
 @pytest.mark.parametrize("status", [503, 401])
@@ -220,22 +221,20 @@ def test_unavailable_persistent_mid_stream_exits_nonzero(
     assert load(fake_ws.url) is not None
 
 
-def test_expired_before_first_frame_refreshes_and_resumes(
+def test_expired_before_first_frame_refreshes_but_never_resumes(
     fake_ws, fake_api, cfg_home, capsys
 ) -> None:
-    state = {"n": 0}
+    """The server may not have seen the chat, so resuming could wait forever."""
 
     async def on_chat(ws, _frame: dict) -> None:
-        state["n"] += 1
         await ws.close(4401, _EXPIRED)
 
     fake_ws.on_chat = on_chat
-    fake_ws.on_resume = _finish
     save(fake_ws.url, {"refreshToken": "coco_cli_RT"})
     assert _run(fake_ws, fake_api, ["hello", "/quit"]) == 0
     assert len(_chats(fake_ws)) == 1
-    assert fake_ws.conns[1]["frames"][0]["type"] == "resume"
-    assert "there" in capsys.readouterr().out
+    assert "resend" in capsys.readouterr().err
+    assert "resume" not in [f.get("type") for c in fake_ws.conns for f in c["frames"]]
 
 
 def test_revoke_keeps_a_newer_login_from_another_terminal(
