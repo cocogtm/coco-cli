@@ -282,7 +282,7 @@ def drive(fake_ws, fake_api, cfg_home, monkeypatch):
     from coco.creds import save
     from coco.repl import Repl
 
-    def run(cards, answers, replies=1, mode=None, chat="hello"):
+    def run(cards, answers, replies=1, mode=None, chat="hello", interactive=True):
         save(fake_ws.url, {"refreshToken": "coco_cli_RT"})
         states: list[str] = []
         prompts: list[str] = []
@@ -331,7 +331,10 @@ def drive(fake_ws, fake_api, cfg_home, monkeypatch):
                 raise EOFError from None
 
         code = Repl(
-            fake_ws.url, read_line=read_line, access=AccessToken(fake_api.url, "coco_cli_RT")
+            fake_ws.url,
+            read_line=read_line,
+            access=AccessToken(fake_api.url, "coco_cli_RT"),
+            interactive=interactive,
         ).run()
         frames = [
             f for f in fake_ws.conns[-1]["frames"]

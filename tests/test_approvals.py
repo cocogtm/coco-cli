@@ -187,3 +187,92 @@ def test_no_idle_report_right_after_blocked(drive) -> None:
     assert "blocked" in states
     tail = states[states.index("blocked") + 1 :]
     assert tail[:1] != ["idle"]
+
+
+def test_description_reflection_and_json_preview_redacted(drive, capsys) -> None:
+    card = _needed(
+        description="login with password=hunter2zz",
+        reflection="api_key: sk-reflect99",
+    )
+    card["payload"]["full_arguments_preview"] = '{"password": "jsonpw77", "to": "a@b.co"}'
+    drive([card], ["n"])
+    shown = capsys.readouterr().out
+    for secret in ("hunter2zz", "sk-reflect99", "jsonpw77"):
+        assert secret not in shown
+    assert "a@b.co" in shown
+
+
+def test_non_tty_approval_rejects_with_web_link(drive, capsys) -> None:
+    _c, frames, prompts, _s = drive([_needed()], [], interactive=False)
+    assert _replies(frames) == [
+        {"type": "approval_response", "taskId": "T1", "approved": False, "cancelAfterResponse": True}
+    ]
+    assert "approve? [y]es / [n]o (+note): " not in prompts
+    assert "interactive terminal" in capsys.readouterr().out
+
+
+def test_non_tty_clarify_skips_and_batch_rejects(drive) -> None:
+    clar = {"type": "approval_needed", "taskId": "T9", "toolName": "clarify", "description": "q"}
+    _c, frames, _p, _s = drive([clar], [], interactive=False)
+    assert _replies(frames) == [{"type": "approval_response", "taskId": "T9", "approved": False}]
+    _c, frames, _p, _s = drive(_batch("T1", "T2"), [], replies=2, interactive=False)
+    assert [f["approved"] for f in _replies(frames)] == [False, False]
+
+
+def test_batch_approve_all_asks_clarify_individually(drive) -> None:
+    clar = {"type": "approval_needed", "taskId": "T2", "toolName": "clarify",
+            "description": "which?", "batchId": "B1"}
+    cards = [_needed(task="T1", batchId="B1"), clar,
+             {"type": "approval_batch_ready", "batchId": "B1", "taskIds": ["T1", "T2"]}]
+    _c, frames, prompts, _s = drive(cards, ["y", "the blue one"], replies=2)
+    assert _replies(frames) == [
+        {"type": "approval_response", "taskId": "T1", "approved": True},
+        {"type": "approval_response", "taskId": "T2", "approved": True, "responseText": "the blue one"},
+    ]
+    assert any(p.startswith("answer") for p in prompts)
+
+
+def test_failed_send_leaves_card_unanswered(cfg_home) -> None:
+    import asyncio
+
+    import pytest
+
+    from coco.repl import Repl
+    from coco.ws_client import WsClosed
+
+    class Stub:
+        async def send(self, _frame: dict) -> None:
+            raise WsClosed("gone")
+
+    repl = Repl("http://127.0.0.1:1", read_line=lambda _p: "y")
+    repl._client = Stub()  # type: ignore[assignment]
+    with pytest.raises(WsClosed):
+        asyncio.run(repl._card("approval_needed", _needed()))
+    assert "T1" not in repl._turn_state.answered
+
+
+def test_stale_card_reader_never_reads_after_cancel(cfg_home) -> None:
+    import pytest
+
+    from coco import cards
+    from coco.repl import Repl
+
+    lines: list[str] = []
+    repl = Repl("http://127.0.0.1:1", read_line=lambda p: lines.append(p) or "y")
+    state = repl._turn_state
+    repl._turn_state = cards.Turn()  # a newer turn started
+    with pytest.raises(cards.Abort):
+        repl._ask(state, "approve? ")
+    assert lines == []
+    repl._cancelling = True
+    with pytest.raises(cards.Abort):
+        repl._ask(repl._turn_state, "approve? ")
+    assert lines == []
+
+
+def test_strategy_draft_fields_redacted(drive, capsys) -> None:
+    card = {"type": "strategy_draft", "taskId": "D1", "strategyId": "S", "version": 1,
+            "draft": {"title": "t", "objective": "use password=draftpw1", "risks": ["token: abc123xyz"]}}
+    drive([card], ["n"])
+    shown = capsys.readouterr().out
+    assert "draftpw1" not in shown and "abc123xyz" not in shown

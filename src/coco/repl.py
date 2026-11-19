@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import sys
 import urllib.parse
 
 from coco import cards, creds, files, herdr
@@ -43,10 +44,13 @@ def _rejected_resume(message: str) -> bool:
 
 
 class Repl:
-    def __init__(self, app: str, *, conversation=None, read_line=input, access=None) -> None:
+    def __init__(
+        self, app: str, *, conversation=None, read_line=input, access=None, interactive=None
+    ) -> None:
         self.app = app
         self.conversation_id = conversation
         self.read_line = read_line
+        self.interactive = sys.stdin.isatty() if interactive is None else interactive
         self.access = access
         self._started = False
         self._client: WsClient | None = None
@@ -60,6 +64,7 @@ class Repl:
         self._got_frame = False
         self._turn_state = cards.Turn()
         self._cancelling = False
+        self._owed: str | None = None
         self.mode: str | None = None
         self.attachments: list[dict] = []
 
@@ -90,7 +95,9 @@ class Repl:
                     if text == "/new":
                         self.conversation_id = None
                         self._started = False
+                        self.mode = None
                         out("new conversation")
+                        self._set_mode("")
                         continue
                     if text == "/mode" or text.startswith("/mode "):
                         self._set_mode(text[5:].strip())
@@ -105,6 +112,8 @@ class Repl:
                             continue
                         self.conversation_id = target
                         self._started = True
+                        self.mode = None
+                        self._set_mode("")
                         continue
                     try:
                         self._report("working")
@@ -148,6 +157,8 @@ class Repl:
                 if not sent:
                     await self._client.send(frame)
                     sent = True
+                    if "attachments" in frame:
+                        self.attachments = []  # cleared only once the chat frame is out
                     just_sent = True
                     self._started = True
                     self._new_chat = False
@@ -306,6 +317,12 @@ class Repl:
             if kind == "container_session":
                 continue
             if kind == "complete":
+                done = frame.get("conversationId")
+                if self._owed is not None and done == self._owed and done != self.conversation_id:
+                    self._owed = None  # late complete of a cancelled turn on another conversation
+                    continue
+                if done == self._owed:
+                    self._owed = None
                 message = frame.get("message")
                 if not self._streamed and isinstance(message, str):
                     out(message)
@@ -325,6 +342,7 @@ class Repl:
                 err(line)
                 return
             if kind == "cancelled":
+                self._owed = self.conversation_id  # server may still emit that turn's complete
                 out("cancelled")
                 return
             if isinstance(kind, str) and kind in cards.HANDLERS:
@@ -339,15 +357,31 @@ class Repl:
             else:
                 self._link(kind, frame)
 
+    def _ask(self, state: cards.Turn, prompt: str) -> str:
+        # ponytail: a reader thread already blocked in input() after Ctrl-C can still swallow one
+        # line of the next prompt; upgrade path is loop.add_reader / a cancellable reader.
+        def stale() -> bool:
+            return self._cancelling or state is not self._turn_state
+
+        if stale():
+            raise cards.Abort
+        self._report("blocked")
+        line = self.read_line(prompt)
+        if stale():
+            raise cards.Abort
+        return line
+
     async def _card(self, kind: str, frame: dict) -> None:
         if self._cancelling:
             return
         state = self._turn_state
-
-        def ask(prompt: str) -> str:
-            self._report("blocked")
-            return self.read_line(prompt)
-
+        ask = lambda prompt: self._ask(state, prompt)
+        if not self.interactive and kind in cards.WRITE_CARDS:
+            ask = cards.reject_all
+            if f"notty:{kind}" not in state.linked:
+                state.linked.add(f"notty:{kind}")
+                out(f"approval needs an interactive terminal; rejected. open in web: "
+                    f"{self._card_url(frame)}")
         try:
             replies = await asyncio.to_thread(cards.HANDLERS[kind], frame, ask, state)
         except cards.Abort:
@@ -358,7 +392,12 @@ class Repl:
             self._link(kind, frame)
             return
         for reply in replies:
-            await self._client.send(reply)
+            try:
+                await self._client.send(reply)
+            except WsClosed:
+                err("connection lost while answering; the card may be asked again")
+                raise
+            state.answered.add(cards.reply_id(reply))
         self._report("working")
 
     def _link(self, kind: str, frame: dict) -> None:
@@ -400,8 +439,7 @@ class Repl:
         if self.mode:
             extra["autonomyMode"] = self.mode
         if self.attachments:
-            extra["attachments"] = self.attachments
-            self.attachments = []
+            extra["attachments"] = list(self.attachments)
         if self.conversation_id:
             return chat_frame(message, conversation_id=self.conversation_id, **extra)
         if not self._started:

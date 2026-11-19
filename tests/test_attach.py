@@ -97,3 +97,63 @@ def test_413_maps_to_too_large(drive, fake_api, tmp_path, capsys) -> None:
     _c, frames, _p, _s = drive([], [], replies=0, mode=[f"/attach {path}"])
     assert "file too large" in capsys.readouterr().err
     assert "attachments" not in next(f for f in frames if f["type"] == "chat")
+
+
+def test_remote_http_upload_url_refused(cfg_home) -> None:
+    import pytest
+
+    from coco import files
+
+    with pytest.raises(files.AttachError):
+        files._put("http://127.0.0.1:1", "http://evil.example/put/F1", b"x")
+
+
+def test_read_errors_become_attach_errors(tmp_path, monkeypatch) -> None:
+    import os
+
+    import pytest
+
+    from coco import files
+
+    with pytest.raises(files.AttachError):
+        files.read_csv("bad\0name.csv")
+    path = _csv(tmp_path)
+    real = os.fstat
+
+    def boom(fd):
+        raise OSError("io")
+
+    monkeypatch.setattr(os, "fstat", boom)
+    with pytest.raises(files.AttachError):
+        files.read_csv(str(path))
+    monkeypatch.setattr(os, "fstat", real)
+
+
+def test_queue_kept_when_chat_send_fails(cfg_home) -> None:
+    import asyncio
+
+    from coco.authapi import AuthError
+    from coco.repl import Repl
+    from coco.ws_client import WsClosed
+
+    class Stub:
+        closed = False
+        session_token = None
+
+        async def send(self, _frame: dict) -> None:
+            raise WsClosed("gone")
+
+        async def close(self) -> None:
+            return None
+
+    repl = Repl("http://127.0.0.1:1", read_line=lambda _p: "")
+    repl.attachments = [{"fileId": "F1", "displayName": "a.csv", "sizeBytes": 1}]
+    repl._client = Stub()  # type: ignore[assignment]
+
+    class NoAuth:
+        def get(self) -> str:
+            raise AuthError("stop")
+
+    repl.access = NoAuth()  # type: ignore[assignment]
+    asyncio.run(repl._turn("hi"))
+    assert repl.attachments and repl.attachments[0]["fileId"] == "F1"

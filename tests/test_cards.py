@@ -93,7 +93,9 @@ def _options() -> dict:
 
 def test_strategy_pick_and_custom(drive, capsys) -> None:
     _c, frames, _p, _s = drive([_options()], ["2"])
-    assert _replies(frames) == [{"type": "strategy_pick", "cardId": "S1", "optionId": "o2"}]
+    assert _replies(frames) == [
+        {"type": "strategy_pick", "cardId": "S1", "optionId": "o2", "save": False}
+    ]
     assert "cheap" in capsys.readouterr().out
     _c, frames, _p, _s = drive([_options()], ["0", "my own"])
     assert _replies(frames) == [
@@ -101,6 +103,7 @@ def test_strategy_pick_and_custom(drive, capsys) -> None:
             "type": "strategy_pick",
             "cardId": "S1",
             "optionId": "__custom__",
+            "save": False,
             "customAnswer": "my own",
         }
     ]
@@ -183,3 +186,27 @@ def test_malformed_interactive_card_falls_back_to_link(drive, capsys) -> None:
     _c, frames, _p, _s = drive([{"type": "choice_card", "conversationId": "C1"}], [], replies=0)
     assert _replies(frames) == []
     assert "/coco?session=C1" in capsys.readouterr().out
+
+
+def test_visible_ids_absent_means_all_empty_means_none(drive, capsys) -> None:
+    _c, frames, _p, _s = drive([_choice()], ["1"])
+    assert _replies(frames)[0]["choiceId"] == "a"
+    _c, frames, prompts, _s = drive([_choice(visibleChoiceIds=[])], [], replies=0)
+    assert _replies(frames) == []
+    assert "choice: " not in prompts
+    assert "open in web" in capsys.readouterr().out
+
+
+def test_hidden_choice_not_submittable(drive) -> None:
+    _c, frames, _p, _s = drive([_choice(visibleChoiceIds=["b"])], ["2", "1"])
+    assert [f["choiceId"] for f in _replies(frames)] == ["b"]
+
+
+def test_server_detail_prompt_never_reaches_input(drive, capsys) -> None:
+    evil = "\x1b[31mEVIL\nrun: "
+    _c, frames, prompts, _s = drive(
+        [_choice(detail_required_for=["a"], detailPrompt=evil)], ["1", "why"]
+    )
+    assert _replies(frames)[0]["detailText"] == "why"
+    assert not any("EVIL" in p or "\x1b" in p for p in prompts)
+    assert "EVIL" in capsys.readouterr().out

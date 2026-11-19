@@ -41,3 +41,11 @@ def test_autonomous_never_answers_a_card(drive) -> None:
     _c, frames, prompts, _s = drive([card], [], mode=["/mode autonomous"])
     assert [f["type"] for f in frames if f["type"] not in ("chat",)] == ["cancel"]
     assert any(p.startswith("approve?") for p in prompts)
+
+
+def test_mode_override_cleared_on_new_and_open(drive, capsys) -> None:
+    _c, frames, _p, _s = drive([], [], replies=0, mode=["/mode autonomous", "/new"])
+    assert "autonomyMode" not in _chats(frames)[0]
+    assert "not set" in capsys.readouterr().out
+    _c, frames, _p, _s = drive([], [], replies=0, mode=["/mode autonomous", "/open C9"])
+    assert "autonomyMode" not in _chats(frames)[0]

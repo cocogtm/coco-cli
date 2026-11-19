@@ -328,3 +328,19 @@ def test_non_string_frame_type_does_not_crash(cfg_home) -> None:
     repl = Repl("http://127.0.0.1:1", read_line=_read([]))
     repl._client = Stub()  # type: ignore[assignment]
     asyncio.run(repl._read_until_end())
+
+
+def test_stale_complete_from_cancelled_turn_is_dropped(cfg_home) -> None:
+    frames = iter([{"type": "cancelled"}, {"type": "complete", "conversationId": "A", "message": "x"},
+                   {"type": "complete", "conversationId": "B", "message": "ok"}])
+
+    class Stub:
+        async def recv(self) -> dict:
+            return next(frames)
+
+    repl = Repl("http://127.0.0.1:1", read_line=_read([]), conversation="A")
+    repl._client = Stub()  # type: ignore[assignment]
+    asyncio.run(repl._read_until_end())  # cancelled turn on A; its complete is still owed
+    repl.conversation_id = "B"  # user ran /open B
+    asyncio.run(repl._read_until_end())
+    assert repl.conversation_id == "B"

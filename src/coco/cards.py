@@ -57,12 +57,8 @@ KNOWN_TYPES = frozenset(
         "egress_url",
     }
 )
-_FULL_PREVIEW = (
-    "full_arguments_preview",
-    "fullArgumentsPreview",
-    "full_argument_preview",
-    "fullArgumentPreview",
-)
+WRITE_CARDS = frozenset({"approval_needed", "approval_batch_ready", "strategy_draft"})
+_FULL_PREVIEW = ("full_arguments_preview", "fullArgumentsPreview")
 _MAX_VALUE = 700
 
 
@@ -91,6 +87,15 @@ def _read(ask, prompt: str) -> str:
     return line.strip() if isinstance(line, str) else ""
 
 
+def reject_all(prompt: str) -> str:
+    """Stand-in reader when stdin cannot be trusted: every write approval is declined."""
+    return "/skip" if prompt.startswith("answer (") else "n"
+
+
+def reply_id(reply: dict) -> str:
+    return _s(reply.get("taskId")) or _s(reply.get("cardId"))
+
+
 def _clip(text: str, limit: int = _MAX_VALUE) -> str:
     return text if len(text) <= limit else text[:limit] + "..."
 
@@ -110,9 +115,9 @@ def _classify(frame: dict) -> str:
 
 
 def _approval_lines(frame: dict) -> list[str]:
-    lines = [f"APPROVAL  {_s(frame.get('toolName'))}"]
+    lines = [f"APPROVAL  {redact_approval(_s(frame.get('toolName')))}"]
     if _s(frame.get("description")):
-        lines.append(_s(frame["description"]))
+        lines.append(redact_approval(_s(frame["description"])))
     payload = frame.get("payload")
     if isinstance(payload, dict):
         safe = redact_approval(payload)
@@ -128,7 +133,7 @@ def _approval_lines(frame: dict) -> list[str]:
     if isinstance(credits, (int, float)) and not isinstance(credits, bool):
         lines.append(f"credits: {credits}")
     if _s(frame.get("reflection")):
-        lines.append(f"reflection: {frame['reflection']}")
+        lines.append(f"reflection: {redact_approval(frame['reflection'])}")
     if frame.get("repeat") == "after_failure":
         lines.append("note: same call failed earlier")
     return lines
@@ -188,7 +193,6 @@ def approval_needed(frame: dict, ask, st: Turn) -> list[dict] | None:
         out("unrecognised action; can only reject")
         _, note = _decide(ask, "reject? [n]o: ", _NO)
         reply = approval_response_frame(tid, False, note or None, True)
-    st.answered.add(tid)
     return [reply]
 
 
@@ -217,19 +221,26 @@ def approval_batch_ready(frame: dict, ask, st: Turn) -> list[dict] | None:
             live.append(member)
     if not live:
         return []
+    clarify = [m for m in live if _classify(m) == "clarify"]
+    plain = [m for m in live if m not in clarify]
+    note = ""
+    approve = False
     if reject_only:
         out("batch has an unrecognised or missing action; can only reject")
         _, note = _decide(ask, "reject this batch? [n]o: ", _NO)
-        approve = False
-    else:
+    elif plain:
+        suffix = " (clarify questions are asked separately)" if clarify else ""
         choice, note = _decide(
-            ask, f"approve all {len(live)} listed actions in this batch? [y]es / [n]o: ", _YN
+            ask, f"approve all {len(plain)} listed actions in this batch? [y]es / [n]o{suffix}: ", _YN
         )
         approve = choice == "y"
-    cancel = not approve and not any(_classify(m) == "clarify" for m in live)
+    cancel = not approve and not clarify
     replies = []
     for index, member in enumerate(live):
         last = index == len(live) - 1
+        if approve and member in clarify:
+            replies.append(_clarify(member, ask))  # an answer must come from the user
+            continue
         replies.append(
             approval_response_frame(
                 member["taskId"],
@@ -238,7 +249,6 @@ def approval_batch_ready(frame: dict, ask, st: Turn) -> list[dict] | None:
                 cancel and last,
             )
         )
-        st.answered.add(member["taskId"])
         st.pending.pop(member["taskId"], None)
     return replies
 
@@ -294,31 +304,37 @@ def choice_card(frame: dict, ask, st: Turn) -> list[dict] | None:
     if card in st.answered:
         return []
     meta = (question.get("responseShape") or {}).get("metadata") or {}
-    visible = meta.get("visibleChoiceIds")
+    visible = meta.get("visibleChoiceIds")  # absent: all choices; a list (even empty): only those
+    shown = visible if isinstance(visible, list) else None if visible is None else []
     choices = [
         c
         for c in question.get("choices") or []
-        if isinstance(c, dict) and _ids(c.get("id")) and (not visible or c["id"] in visible)
+        if isinstance(c, dict) and _ids(c.get("id")) and (shown is None or c["id"] in shown)
     ]
+    custom = bool(meta.get("allowCustomAnswer"))
+    if not choices and not custom:
+        return None
     out(_s(question.get("ask")))
     for number, choice in enumerate(choices, 1):
         sub = f" - {choice['sub']}" if _s(choice.get("sub")) else ""
         out(f"  {number}) {_s(choice.get('label'))}{sub}")
-    custom = bool(meta.get("allowCustomAnswer"))
     if custom:
         out("  0) other (type your answer)")
     pick = _number(ask, "choice: ", 0 if custom else 1, len(choices))
-    st.answered.add(card)
     if pick == 0:
         text = _nonempty(ask, "your answer: ")
         return [choice_response_frame(card, question["id"], CUSTOM, custom=text)]
     chosen = choices[pick - 1]["id"]
-    label = _s(meta.get("detailPrompt")) or "details"
+    label = _s(meta.get("detailPrompt"))
     detail = None
-    if chosen in (meta.get("detail_required_for") or []):
-        detail = _nonempty(ask, f"{label} (required): ")
-    elif chosen in (meta.get("optional_detail_for") or []) or meta.get("allowDetailText"):
-        detail = _read(ask, f"{label} (optional): ")
+    required = chosen in (meta.get("detail_required_for") or [])
+    if required or chosen in (meta.get("optional_detail_for") or []) or meta.get("allowDetailText"):
+        if label:
+            out(label)  # server text is printed (cleaned, redacted), never passed to input()
+        if required:
+            detail = _nonempty(ask, "details (required): ")
+        else:
+            detail = _read(ask, "details (optional): ")
     return [choice_response_frame(card, question["id"], chosen, detail=detail)]
 
 
@@ -341,7 +357,6 @@ def text_question(frame: dict, ask, st: Turn) -> list[dict] | None:
             answer = _read(ask, "answer: ")
         if answer:
             break
-    st.answered.add(card)
     return [text_response_frame(card, question["id"], answer)]
 
 
@@ -366,10 +381,9 @@ def strategy_options(frame: dict, ask, st: Turn) -> list[dict] | None:
             out(f"     (recommended: {_s(option.get('whyRecommended'))})")
     out("  0) something else")
     pick = _number(ask, "pick: ", 0, len(options))
-    st.answered.add(card)
     if pick == 0:
-        return [strategy_pick_frame(card, CUSTOM, custom=_nonempty(ask, "your answer: "))]
-    return [strategy_pick_frame(card, options[pick - 1]["id"])]
+        return [strategy_pick_frame(card, CUSTOM, save=False, custom=_nonempty(ask, "your answer: "))]
+    return [strategy_pick_frame(card, options[pick - 1]["id"], save=False)]
 
 
 def save_strategy(frame: dict, ask, st: Turn) -> list[dict] | None:
@@ -380,20 +394,19 @@ def save_strategy(frame: dict, ask, st: Turn) -> list[dict] | None:
         return []
     out(f'Save "{_s(frame.get("strategyTitle"))}" as a strategy and run it on your schedule?')
     choice, _ = _decide(ask, "[s]ave / [o]nce: ", {"s": "s", "save": "s", "o": "o", "once": "o"})
-    st.answered.add(card)
     if choice == "s":
         return [strategy_pick_frame(card, "save", save=True)]
     return [strategy_pick_frame(card, "skip", save=False)]
 
 
 def _item(value: object) -> str:
-    if isinstance(value, str):
-        return value
     if isinstance(value, dict):
         for key in ("name", "title", "label", "description", "id"):
             if _s(value.get(key)):
-                return value[key]
-    return _clip(json.dumps(value, default=str), 200)
+                return redact_approval(value[key])
+    if isinstance(value, str):
+        return redact_approval(value)
+    return _clip(json.dumps(redact_approval(value), default=str), 200)
 
 
 def strategy_draft(frame: dict, ask, st: Turn) -> list[dict] | None:
@@ -418,7 +431,6 @@ def strategy_draft(frame: dict, ask, st: Turn) -> list[dict] | None:
                 out(f"  - {_clip(_item(item), 200)}")
     modes = {"r": "run_now", "m": "monitor", "l": "not_now", "n": "n"}
     choice, note = _decide(ask, "[r]un now / [m]onitor / [l]ater / [n]o (+note): ", modes)
-    st.answered.add(tid)
     if choice == "n":
         return [approval_response_frame(tid, False, note or None, True)]
     return [approval_response_frame(tid, True, activation_mode=choice)]
