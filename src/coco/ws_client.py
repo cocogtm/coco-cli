@@ -53,19 +53,24 @@ class _NoRedirectConnect(ws_connect):
         return exc
 
 
+CLOSE_TIMEOUT = 2  # seconds any close or drain may wait on a peer
 _REVOKED_REASON = "CLI login revoked"
 _UNAVAILABLE_REASON = "auth check unavailable"
 _ACCESS_TOKEN = re.compile(r"[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*")
 
 
-def _classify(code: int | None, reason: str) -> WsError | AuthRejected | None:
+def classify_close(code: int | None, reason: str) -> WsError | AuthRejected | None:
+    found: WsError | AuthRejected | None = None
     if code == 4401:
         if reason == _REVOKED_REASON:
-            return LoginRevoked()
-        return TokenExpired("connection closed")  # a refresh the server rejects then means revoked
-    if code == 1011 and reason == _UNAVAILABLE_REASON:
-        return AuthUnavailable("connection closed")
-    return None
+            found = LoginRevoked()
+        else:  # a refresh the server rejects then means revoked
+            found = TokenExpired("connection closed")
+    elif code == 1011 and reason == _UNAVAILABLE_REASON:
+        found = AuthUnavailable("connection closed")
+    if found is not None:
+        found.close = (code, reason)  # type: ignore[union-attr]
+    return found
 
 
 def build_ws_url(app: str) -> str:
@@ -112,7 +117,7 @@ class WsClient:
         self._ws = None
         # ponytail: unbounded queue, one turn's output in memory; bound it only if turns can stream unbounded output
         self._inbox: asyncio.Queue = asyncio.Queue()  # whole messages, or the end; the reader never blocks
-        self._last_close: WsError | AuthRejected | None = None
+        self._first_close: tuple[int | None, str] | None = None
         self._pump_task: asyncio.Task | None = None
 
     @property
@@ -125,7 +130,6 @@ class WsClient:
     async def connect(
         self, resume: tuple[str, int] | None = None, new_chat: bool = False
     ) -> None:
-        self._last_close = None
         token = self.access.get()
         if not isinstance(token, str) or _ACCESS_TOKEN.fullmatch(token) is None:
             raise AuthRejected()
@@ -193,6 +197,7 @@ class WsClient:
                 item = await ws.recv()
             except Exception as exc:  # noqa: BLE001 - the reader sees it as the end
                 item = exc
+                self._record_close(ws)
             await self._inbox.put(item)
             if isinstance(item, Exception):
                 return
@@ -228,29 +233,39 @@ class WsClient:
         if pump is not None:
             pump.cancel()
             await asyncio.wait({pump})  # no leaked reader; never raises into a cancelled caller
+        while not self._inbox.empty():
+            self._inbox.get_nowait()  # nothing from a dropped socket is read again
         if ws is None:
             return
+        self._record_close(ws)
         try:
-            await ws.close()
-        except Exception:  # noqa: BLE001, S110
+            async with asyncio.timeout(CLOSE_TIMEOUT):
+                await ws.close()
+        except Exception:  # noqa: BLE001, S110 - TimeoutError included: never block on a dead peer
             pass
-        found = self._classify_ws(ws)
-        if found is not None:
-            self._last_close = found  # survives the teardown so the exit check still sees it
+        self._record_close(ws)
+
+    @property
+    def first_close(self) -> tuple[int | None, str] | None:
+        """The first close code and reason this socket received; later closes never replace it."""
+        ws = self._ws
+        if ws is not None:
+            self._record_close(ws)
+        return self._first_close
 
     def close_error(self) -> WsError | AuthRejected | None:
         """The v1.2 auth close the server already sent on this socket, if any."""
-        ws = self._ws
-        if ws is None:
-            return self._last_close
-        return self._classify_ws(ws)
+        first = self.first_close
+        return None if first is None else classify_close(*first)
 
-    @staticmethod
-    def _classify_ws(ws) -> WsError | AuthRejected | None:
+    def _record_close(self, ws) -> None:
+        if self._first_close is not None:
+            return
         rcvd = ws.protocol.close_rcvd  # close_code/close_reason stay None while CLOSING
         if rcvd is not None:
-            return _classify(rcvd.code, rcvd.reason or "")
-        return _classify(ws.close_code, ws.close_reason or "")
+            self._first_close = (rcvd.code, rcvd.reason or "")
+        elif ws.close_code is not None:
+            self._first_close = (ws.close_code, ws.close_reason or "")
 
     def _apply(self, frame: dict) -> None:
         kind = frame.get("type")
@@ -270,7 +285,9 @@ class WsClient:
 
     def _raise_closed(self, exc: ConnectionClosed) -> None:
         rcvd = exc.rcvd
-        found = _classify(None if rcvd is None else rcvd.code, "" if rcvd is None else rcvd.reason)
+        if rcvd is not None and self._first_close is None:
+            self._first_close = (rcvd.code, rcvd.reason or "")
+        found = classify_close(None if rcvd is None else rcvd.code, "" if rcvd is None else rcvd.reason)
         if found is not None:
             raise found from None
         raise WsClosed("connection closed") from None

@@ -190,7 +190,10 @@ def test_close_reason_is_read_while_the_socket_is_still_closing() -> None:
     client._ws = ws
     assert isinstance(client.close_error(), LoginRevoked)
     ws.protocol.close_rcvd = Close(4401, "Token expired")
-    assert isinstance(client.close_error(), TokenExpired)
+    assert isinstance(client.close_error(), LoginRevoked)  # the first close is the record
+    other = WsClient("http://x", None)
+    other._ws = ws
+    assert isinstance(other.close_error(), TokenExpired)
 
 
 def test_delete_is_compare_and_delete(cfg_home) -> None:
@@ -456,6 +459,7 @@ def test_ctrl_c_drain_from_a_revoked_socket_exits_to_coco_login(
             await repl._drop()
 
     assert asyncio.run(go()) == Exit.AUTH
+    assert repl._finish(Exit.AUTH) == Exit.AUTH  # the exit path prints the hint and deletes
     captured = capsys.readouterr()
     assert "last answer" in captured.out
     assert "coco login" in captured.err
@@ -546,6 +550,7 @@ def test_ctrl_c_after_a_protocol_error_still_exits_to_coco_login_on_a_revoked_cl
             await repl._drop()
 
     assert asyncio.run(go()) == Exit.AUTH
+    assert repl._finish(Exit.AUTH) == Exit.AUTH
     assert "coco login" in capsys.readouterr().err
     assert load(fake_ws.url) is None
 
