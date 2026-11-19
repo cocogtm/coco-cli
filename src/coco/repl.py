@@ -3,10 +3,9 @@
 from __future__ import annotations
 
 import asyncio
-import sys
 import urllib.parse
 
-from coco import creds, herdr, login
+from coco import creds, herdr
 from coco.authapi import AccessToken, ApiError, ApiTimeout, AuthError, InvalidGrant
 from coco.config import Exit
 from coco.output import err, notice, out
@@ -57,6 +56,8 @@ _LINK_KINDS = frozenset(
 )
 
 
+# the server pushes these at connect, with no conversationId: never the answer to a chat
+_BOOTSTRAP_CARDS = frozenset({"meta_review", "belief_review"})
 _INTERRUPTED = "request interrupted; resend"
 _PARTLY_RAN = "request interrupted; it may have partly run - check before resending"
 _SIDE_EFFECT_KINDS = frozenset({"autonomous_action", "artifact_ready"})
@@ -149,6 +150,7 @@ class Repl:
                         self._report("working")
                         status = runner.run(self._turn(text))
                     except KeyboardInterrupt:
+                        code = _SIGINT  # Ctrl-C escaped the turn's own cancel handling
                         break
                     if status is not None:
                         code = status
@@ -296,8 +298,6 @@ class Repl:
                 status = await self._on_auth_close(exc)
                 if status is not None:
                     return status
-                if isinstance(exc, LoginRevoked):
-                    resume = None  # a new login cannot resume the old session
                 await self._drop()
                 self._client = WsClient(self.app, self.access)
             except AuthRejected:
@@ -324,12 +324,12 @@ class Repl:
 
     async def _on_cancel(self) -> int | None:
         client = self._client
-        if client is None or client.closed:
-            pending = None if client is None else client.close_error()
-            return await self._mid_turn_close(pending or WsClosed("connection closed"))
+        if client is None:
+            return await self._mid_turn_close(WsClosed("connection closed"))
         try:
-            await client.send(cancel_frame())
-            await self._read_until_end()
+            if not client.closed:
+                await client.send(cancel_frame())
+            await self._read_until_end()  # a closed socket still yields frames it buffered
         except asyncio.CancelledError:
             raise
         except AuthRejected as exc:
@@ -364,19 +364,12 @@ class Repl:
         return None
 
     async def _revoked(self) -> int | None:
-        """The stored login is dead: no retry, no refresh. Sign in again inline on a terminal."""
+        """The stored login is dead: no retry, no refresh, no inline login. Exit to `coco login`."""
         await self._drop()
         self._resume = None
         creds.delete(self.app, only_if_refresh=self.access.refresh_token)  # never a newer login
         err(_REVOKED)
-        if not sys.stdin.isatty() or login.login(self.app) != Exit.OK:
-            return Exit.AUTH
-        entry = creds.load(self.app)
-        refresh = None if not isinstance(entry, dict) else entry.get("refreshToken")
-        if not isinstance(refresh, str) or refresh.strip() == "":
-            return Exit.AUTH
-        self.access = AccessToken(self.app, refresh)
-        return None
+        return Exit.AUTH
 
     async def _interrupted(self) -> int | None:
         self.access.invalidate()
@@ -444,6 +437,9 @@ class Repl:
             if kind == "cancelled":
                 out("cancelled")
                 return
+            if isinstance(kind, str) and kind in _BOOTSTRAP_CARDS and not frame.get("conversationId"):
+                out(f"{kind}: review in the web app: {self._card_url(frame)}")  # not this turn's
+                continue
             if isinstance(kind, str) and (kind in _BLOCKED_KINDS or kind in _LINK_KINDS):
                 if kind in _BLOCKED_KINDS:
                     self._report("blocked")

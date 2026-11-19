@@ -4,6 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+import signal
+import sys
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -12,6 +16,7 @@ from websockets.frames import Close
 from coco import creds
 from coco import repl as repl_mod
 from coco.authapi import AccessToken
+from coco.config import Exit
 from coco.creds import load, save
 from coco.repl import Repl
 from coco.ws_client import LoginRevoked, TokenExpired, WsClient
@@ -270,35 +275,114 @@ def test_ctrl_c_while_reconnecting_after_a_drop_exits_nonzero(
     assert _turn_once(repl) == repl_mod._SIGINT
 
 
-def test_revoked_mid_turn_on_a_terminal_signs_in_again_inline(
-    fake_ws, fake_api, cfg_home, capsys, monkeypatch
+@pytest.mark.parametrize("tty", [True, False])
+def test_revoked_mid_turn_exits_to_coco_login_on_any_terminal(
+    fake_ws, fake_api, cfg_home, capsys, monkeypatch, tty
 ) -> None:
-    state = {"chat": 0}
-
     async def on_chat(ws, _frame: dict) -> None:
-        state["chat"] += 1
-        if state["chat"] == 1:
-            await ws.close(4401, "CLI login revoked")
-            return
-        await ws.send(json.dumps({"type": "complete", "conversationId": "C1", "message": "back", "seq": 1}))
+        await ws.close(4401, "CLI login revoked")
 
-    def fake_login(app: str) -> int:
-        save(app, {"refreshToken": "coco_cli_RT2"})
-        return 0
+    def no_login(_app: str) -> int:
+        raise AssertionError("no inline login")
 
     fake_ws.on_chat = on_chat
     save(fake_ws.url, {"refreshToken": "coco_cli_RT"})
-    monkeypatch.setattr(repl_mod.login, "login", fake_login)
-    monkeypatch.setattr(repl_mod, "AccessToken", lambda _app, refresh: AccessToken(fake_api.url, refresh))
-    monkeypatch.setattr(repl_mod.sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: tty, raising=False)
+    monkeypatch.setattr("coco.login.login", no_login)
     lines = iter(["hello", "again", "/quit"])
     code = Repl(
         fake_ws.url,
         read_line=lambda _p: next(lines),
         access=AccessToken(fake_api.url, "coco_cli_RT"),
     ).run()
-    assert code == 0
+    assert code == Exit.AUTH
+    assert "coco login" in capsys.readouterr().err
+    assert load(fake_ws.url) is None
+    assert "resume" not in [f.get("type") for c in fake_ws.conns for f in c["frames"]]
+    assert len(fake_ws.conns) == 1
+
+
+def test_bootstrap_review_card_does_not_end_the_next_turn(
+    fake_ws, fake_api, cfg_home, capsys
+) -> None:
+    """A pending meta_review pushed at connect carries no conversationId: not this turn's frame."""
+
+    async def on_chat(ws, _frame: dict) -> None:
+        await ws.send(json.dumps({"type": "meta_review", "cardId": "P1", "seq": 1}))
+        await ws.send(json.dumps({"type": "complete", "conversationId": "C1", "message": "the answer", "seq": 2}))
+
+    fake_ws.on_chat = on_chat
+    save(fake_ws.url, {"refreshToken": "coco_cli_RT"})
+    assert _turn_once(_repl(fake_ws, fake_api)) is None
+    out = capsys.readouterr().out
+    assert "the answer" in out
+    assert "meta_review" in out
+
+
+def test_ctrl_c_racing_a_close_after_complete_shows_the_answer(
+    fake_ws, fake_api, cfg_home, capsys
+) -> None:
+    fake_ws.on_chat = _drop_after(
+        {"type": "complete", "conversationId": "C1", "message": "finished answer"}, 1012, ""
+    )
+    save(fake_ws.url, {"refreshToken": "coco_cli_RT"})
+    repl = _repl(fake_ws, fake_api)
+
+    async def go():
+        try:
+            await repl._open()
+            await repl._client.send({"type": "chat", "message": "hi"})
+            while not repl._client.closed:
+                await asyncio.sleep(0.05)
+            return await asyncio.wait_for(repl._on_cancel(), 5)
+        finally:
+            await repl._drop()
+
+    assert asyncio.run(go()) is None
     captured = capsys.readouterr()
-    assert "back" in captured.out
-    assert "resend" in captured.err
-    assert load(fake_ws.url)["refreshToken"] == "coco_cli_RT2"
+    assert "finished answer" in captured.out
+    assert "resend" not in captured.err
+
+
+def _sigint_in(repl: Repl, name: str, nth: int = 1) -> None:
+    real = getattr(repl, name)
+    calls = {"n": 0}
+
+    async def interrupt(*args, **kwargs):
+        calls["n"] += 1
+        if calls["n"] == nth:
+            os.kill(os.getpid(), signal.SIGINT)
+            await asyncio.sleep(5)
+        return await real(*args, **kwargs)
+
+    setattr(repl, name, interrupt)
+
+
+def test_ctrl_c_during_the_1011_backoff_exits_130(fake_ws, fake_api, cfg_home) -> None:
+    fake_ws.on_chat = _drop_after({"type": "token", "content": "hi "}, 1011, "auth check unavailable")
+    save(fake_ws.url, {"refreshToken": "coco_cli_RT"})
+    repl = _repl(fake_ws, fake_api)
+    _sigint_in(repl, "_on_auth_close")
+    lines = iter(["hello", "/quit"])
+    repl.read_line = lambda _p: next(lines)
+    assert repl.run() == repl_mod._SIGINT
+
+
+def test_second_ctrl_c_during_the_reconnect_after_cancel_exits_130(
+    fake_ws, fake_api, cfg_home
+) -> None:
+    async def on_chat(ws, _frame: dict) -> None:
+        await ws.send(json.dumps({"type": "token", "content": "hi ", "seq": 1}))
+
+    async def on_cancel(ws, _frame: dict) -> None:
+        await ws.close(1012)
+
+    fake_ws.on_chat = on_chat
+    fake_ws.on_cancel = on_cancel
+    save(fake_ws.url, {"refreshToken": "coco_cli_RT"})
+    repl = _repl(fake_ws, fake_api)
+    _sigint_in(repl, "_drop")  # the first teardown after the cancel
+    threading.Timer(0.6, os.kill, (os.getpid(), signal.SIGINT)).start()
+    lines = iter(["hello", "/quit"])
+    repl.read_line = lambda _p: next(lines)
+    assert repl.run() == repl_mod._SIGINT
