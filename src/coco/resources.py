@@ -289,7 +289,7 @@ def _rows(payload, key: str) -> list:
 
 def _table(rows: list, fields: tuple[str, ...]) -> None:
     for item in rows:
-        out("\t".join(_cell(item, field) for field in fields), redacted=True)
+        out("\t".join(_cell(item, field) for field in fields))
 
 
 def _cell(item, field: str) -> str:
@@ -318,7 +318,7 @@ def _scalars(obj, *, nested: bool = True) -> None:
             if nested:
                 out(f"{key}: {_compact(value)}", redacted=True)
             continue
-        out(f"{key}: {_plain(value)}", redacted=True)
+        out(f"{key}: {_plain(value)}")
 
 
 def _counts(payload) -> None:
@@ -341,7 +341,7 @@ def _messages(payload) -> None:
         content = item.get("content")
         role_text = role if isinstance(role, str) else "-"
         body = content if isinstance(content, str) else _compact(content)
-        out(f"{role_text}: {body}", redacted=True)
+        out(f"{role_text}: {body}")
 
 
 def _plain(value) -> str:

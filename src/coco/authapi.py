@@ -39,6 +39,7 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 _OPENER = urllib.request.build_opener(_NoRedirect)
 
+_MASK_WINDOW = 2000
 _CODE = re.compile(r"[a-z][a-z0-9_]{0,63}")
 _ACCESS_TOKEN = re.compile(r"[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*")
 
@@ -51,7 +52,11 @@ def is_access_token(token: object) -> bool:
 def _visible_message(message: str | None) -> str:
     if not isinstance(message, str):
         return ""
-    stripped = "".join(ch for ch in message[:2000] if unicodedata.category(ch) != "Cc")
+    stripped = "".join(ch for ch in message if unicodedata.category(ch) != "Cc")
+    if len(stripped) > _MASK_WINDOW:
+        # Bound the regex input, cutting at whitespace so a token is never split mid-way.
+        head = stripped[:_MASK_WINDOW]
+        stripped = re.split(r"\s", head[::-1], maxsplit=1)[1][::-1] if re.search(r"\s", head) else ""
     return redact_text(stripped)[:200]
 
 

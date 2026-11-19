@@ -252,3 +252,37 @@ def test_masking_long_candidate_prefixes_is_fast() -> None:
     start = time.monotonic()
     authapi._visible_message("eyJ" * 200_000)
     assert time.monotonic() - start < 2
+
+
+def test_long_jwt_tail_beyond_window_never_leaks() -> None:
+    jwt = "eyJhbGciOi." + "a" * 2500 + ".sig"
+    text = authapi._visible_message("denied " + jwt)
+    assert "eyJ" not in text
+    assert "denied" in text
+
+
+def test_controls_do_not_consume_message_window() -> None:
+    assert authapi._visible_message("\x01" * 3000 + "Policy denied") == "Policy denied"
+
+
+def test_table_folded_authorization_continuation_is_masked(fake_api, cfg_home, capsys) -> None:
+    app = fake_api.url
+    _sign_in(app)
+    fake_api.handlers["/api/tasks"] = lambda _r: (
+        200,
+        {"tasks": [{"ref": "T1", "boardStatus": "todo", "urgency": "-", "title": "Authorization:\nBearer SECRETCRED"}]},
+    )
+    assert main(["tasks", "list", "--app", app]) == 0
+    assert "SECRETCRED" not in capsys.readouterr().out
+
+
+def test_masked_keys_do_not_collide_or_stall() -> None:
+    import time
+
+    from coco.output import redact_obj
+
+    got = redact_obj({"coco_cli_AAA": 1, "coco_cli_BBB": 2, "eyJ" * 100_000: 3})
+    assert sorted(got.values()) == [1, 2, 3]
+    start = time.monotonic()
+    redact_obj({"eyJ" * 200_000: 1})
+    assert time.monotonic() - start < 2

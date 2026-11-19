@@ -22,6 +22,7 @@ def redact_text(text: str) -> str:
     return _SESSION_EQ.sub(r"\1***", redacted)
 
 
+_MAX_KEY = 256
 _SECRET_KEYS = frozenset(
     {"apikey", "token", "accesstoken", "refreshtoken", "sessiontoken", "secret",
      "clientsecret", "password", "authorization", "codeverifier", "bearer"}
@@ -31,12 +32,18 @@ _SECRET_KEYS = frozenset(
 def redact_obj(value):
     """Mask secret-named keys and token-shaped strings, recursively, before serializing."""
     if isinstance(value, dict):
-        return {
-            (redact_text(key) if isinstance(key, str) else key): "***"
-            if isinstance(key, str) and key.replace("_", "").replace("-", "").lower() in _SECRET_KEYS
-            else redact_obj(item)
-            for key, item in value.items()
-        }
+        result: dict = {}
+        for key, item in value.items():
+            if isinstance(key, str):
+                secret = key.replace("_", "").replace("-", "").lower() in _SECRET_KEYS
+                shown = "***" if len(key) > _MAX_KEY else redact_text(key)
+                item = "***" if secret else redact_obj(item)
+                while shown in result:  # masked keys must not overwrite siblings
+                    shown += "'"
+                result[shown] = item
+            else:
+                result[key] = redact_obj(item)
+        return result
     if isinstance(value, list):
         return [redact_obj(item) for item in value]
     if isinstance(value, str):
