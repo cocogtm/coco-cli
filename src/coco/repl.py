@@ -98,6 +98,7 @@ class Repl:
         self._reported: str | None = None
         self._streamed = False
         self._side_effect = False
+        self._needs_drain = False  # a resumed socket whose replay has not gone quiet yet
         self._expiries = 0
         self._unavailable = 0
         self._after_expiry = False
@@ -176,6 +177,11 @@ class Repl:
                 status = await self._open()
                 if status is None and not sent:
                     status = await self._refresh_if_low(_SEND_REFRESH)
+                if status is None and not sent and self._needs_drain:
+                    status = await self._reconnect_idle()
+                    if status is None and self._needs_drain:
+                        err(_INTERRUPTED)  # still unsettled after retries: do not chat into a replay
+                        return None
             except asyncio.CancelledError:
                 return None
             if status is not None:
@@ -231,6 +237,7 @@ class Repl:
         client = self._client
         if client is not None and isinstance(client.session_token, str):
             self._resume = (client.session_token, client.last_seq)
+            self._needs_drain = True  # resuming replays the dead turn: drain before any chat
 
     async def _refresh_if_low(self, floor: float) -> int | None:
         """Swap to a fresh JWT before the old one lapses: same refresh and resume as a 4401."""
@@ -245,6 +252,7 @@ class Repl:
 
     async def _reconnect_idle(self) -> int | None:
         """Resume the session while no turn is active; replay frames belong to the dead turn."""
+        self._needs_drain = True  # cleared only by a quiet window, so a cancel keeps it owed
         for _ in range(3):  # a socket that closes again while draining is reopened
             status = await self._open()
             if status is not None:
@@ -257,6 +265,7 @@ class Repl:
                 except LoginRevoked:
                     return await self._revoked()
                 except TimeoutError:
+                    self._needs_drain = False
                     return None
                 except (WsError, AuthRejected):
                     break
@@ -348,7 +357,7 @@ class Repl:
                 return status
             return await self._reconnect_idle()
         except WsClosed:
-            err("connection lost")
+            err(_PARTLY_RAN if self._side_effect else "connection lost")
             self._keep_cursor()
             await self._drop()
         except WsError as exc:

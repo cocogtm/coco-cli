@@ -292,3 +292,58 @@ def test_drained_resume_rejection_does_not_swallow_the_next_turns_error(
     ).run()
     assert code == 0
     assert "error: scope mismatch" in capsys.readouterr().err
+
+
+def test_plain_drop_during_cancel_keeps_the_drain_owed_for_the_next_turn(
+    fake_ws, fake_api, cfg_home, capsys
+) -> None:
+    state = {"chat": 0}
+
+    async def on_chat(ws, _frame: dict) -> None:
+        state["chat"] += 1
+        if state["chat"] == 1:
+            await ws.send(json.dumps({"type": "tool_start", "seq": 1}))
+            return
+        await ws.send(json.dumps({"type": "complete", "conversationId": "C1", "message": "second answer", "seq": 9}))
+
+    async def on_cancel(ws, _frame: dict) -> None:
+        await ws.close(1012)
+
+    async def replay(ws, _frame: dict) -> None:
+        await ws.send(json.dumps({"type": "complete", "conversationId": "C1", "message": "STALE", "seq": 2}))
+
+    fake_ws.on_chat = on_chat
+    fake_ws.on_cancel = on_cancel
+    fake_ws.on_resume = replay
+    save(fake_ws.url, {"refreshToken": "coco_cli_RT"})
+    repl = _repl(fake_ws, fake_api)
+
+    async def go():
+        task = asyncio.ensure_future(repl._turn("hello"))
+        await asyncio.sleep(0.6)
+        task.cancel()
+        await asyncio.wait_for(task, 5)
+        try:
+            return await asyncio.wait_for(repl._turn("again"), 5)
+        finally:
+            await repl._drop()
+
+    assert asyncio.run(go()) is None
+    captured = capsys.readouterr()
+    assert "second answer" in captured.out
+    assert "STALE" not in captured.out
+    assert "partly run" in captured.err
+
+
+def test_drain_owed_flag_survives_a_drain_that_never_goes_quiet(
+    fake_ws, fake_api, cfg_home
+) -> None:
+    async def on_resume(ws, _frame: dict) -> None:
+        await ws.close(1012)
+
+    fake_ws.on_chat = _drop_after({"type": "token", "content": "hi "}, 1012, "")
+    fake_ws.on_resume = on_resume
+    save(fake_ws.url, {"refreshToken": "coco_cli_RT"})
+    repl = _repl(fake_ws, fake_api)
+    assert _turn_once(repl) is None
+    assert repl._needs_drain is True

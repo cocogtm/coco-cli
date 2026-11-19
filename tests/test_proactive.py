@@ -107,3 +107,12 @@ def test_seconds_left_reads_jwt_exp_and_falls_back_to_expires_in() -> None:
     tok._token = "jwtA.x.y"  # unparseable exp: the server's expiresIn decides
     tok._expiry = time.time() + 900
     assert 800 < tok.seconds_left() <= 900
+
+
+def test_unusable_exp_falls_back_to_expires_in() -> None:
+    tok = AccessToken("http://x", "rt")
+    tok._expiry = time.time() + 900
+    for exp in ("10**400", "1e999", "NaN"):
+        payload = base64.urlsafe_b64encode(b'{"exp": ' + exp.replace("10**400", "1" + "0" * 400).encode() + b"}")
+        tok._token = f"h.{payload.decode().rstrip('=')}.s"
+        assert 800 < tok.seconds_left() <= 900, exp
