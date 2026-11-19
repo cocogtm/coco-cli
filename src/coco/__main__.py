@@ -5,10 +5,17 @@ from __future__ import annotations
 import argparse
 import sys
 
-from coco import commands, login, openpage
+from coco import commands, login, openpage, resources
 from coco.config import ConfigError, Exit, resolve_app
 from coco.output import err
 from coco.repl import Repl
+
+
+def _read_parser(parent, name: str):
+    parser = parent.add_parser(name)
+    parser.add_argument("--app", default=argparse.SUPPRESS)
+    parser.add_argument("--json", action="store_true")
+    return parser
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -31,6 +38,34 @@ def main(argv: list[str] | None = None) -> int:
     open_parser.add_argument("page")
     open_parser.add_argument("--app", default=argparse.SUPPRESS)
 
+    strategies = sub.add_parser("strategies")
+    strategies_sub = strategies.add_subparsers(dest="sub")
+    strategies_list = _read_parser(strategies_sub, "list")
+    strategies_list.add_argument("--status")
+    strategies_list.add_argument("--include-archived", action="store_true")
+    strategies_show = _read_parser(strategies_sub, "show")
+    strategies_show.add_argument("id")
+
+    tasks = sub.add_parser("tasks")
+    tasks_sub = tasks.add_subparsers(dest="sub")
+    tasks_list = _read_parser(tasks_sub, "list")
+    tasks_list.add_argument("--board-status", action="append", dest="board_status")
+    tasks_list.add_argument("--source", action="append")
+    tasks_list.add_argument("--owner")
+    tasks_list.add_argument("--urgency")
+    tasks_list.add_argument("--query", dest="q")
+    tasks_list.add_argument("--scheduled", action="store_true")
+    tasks_show = _read_parser(tasks_sub, "show")
+    tasks_show.add_argument("ref")
+
+    chats = sub.add_parser("chats")
+    chats_sub = chats.add_subparsers(dest="sub")
+    chats_list = _read_parser(chats_sub, "list")
+    chats_list.add_argument("--limit", type=int)
+    chats_list.add_argument("--offset", type=int)
+    chats_show = _read_parser(chats_sub, "show")
+    chats_show.add_argument("id")
+
     args = parser.parse_args(argv)
     try:
         app = resolve_app(getattr(args, "app", None))
@@ -42,6 +77,8 @@ def main(argv: list[str] | None = None) -> int:
             return commands.whoami(app)
         if args.cmd == "open":
             return openpage.open_page(app, args.page)
+        if args.cmd in ("strategies", "tasks", "chats"):
+            return resources.run(app, args)
         return Repl(app, conversation=args.conversation).run()
     except ConfigError as exc:
         err(str(exc))
