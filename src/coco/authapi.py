@@ -53,11 +53,19 @@ def _visible_message(message: str | None) -> str:
     if not isinstance(message, str):
         return ""
     stripped = "".join(ch for ch in message if unicodedata.category(ch) != "Cc")
-    if len(stripped) > _MASK_WINDOW:
-        # Bound the regex input, cutting at whitespace so a token is never split mid-way.
-        head = stripped[:_MASK_WINDOW]
-        stripped = re.split(r"\s", head[::-1], maxsplit=1)[1][::-1] if re.search(r"\s", head) else ""
-    return redact_text(stripped)[:200]
+    if len(stripped) <= _MASK_WINDOW:
+        return redact_text(stripped)[:200]
+    # Bound the regex input; the cut tail is untrustworthy, so drop an unclosed
+    # session_token value and any trailing token-like run (a JWT cut mid-way).
+    masked = redact_text(stripped[:_MASK_WINDOW])
+    masked = re.sub(r'("session_token"\s*:\s*")[^"]*$', r'\1***"', masked)
+    return re.sub(r"[\w.-]*$", "", masked)[:200]
+
+
+def _has_text(message: str | None) -> bool:
+    return isinstance(message, str) and any(
+        unicodedata.category(ch) != "Cc" and not ch.isspace() for ch in message
+    )
 
 
 def _error_detail(err: urllib.error.HTTPError) -> tuple[str | None, str | None]:
@@ -144,7 +152,7 @@ def _post_json(
             err.close()
             raise ApiError("unexpected redirect") from None
         code, message = _error_detail(err)
-        usable = bool(code) or _visible_message(message) != ""
+        usable = bool(code) or _has_text(message)
         if not resource:
             message = None
             if code not in ("invalid_grant", "not_found"):

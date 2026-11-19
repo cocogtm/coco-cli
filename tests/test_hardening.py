@@ -286,3 +286,15 @@ def test_masked_keys_do_not_collide_or_stall() -> None:
     start = time.monotonic()
     redact_obj({"eyJ" * 200_000: 1})
     assert time.monotonic() - start < 2
+
+
+def test_cut_session_token_value_with_space_is_masked() -> None:
+    text = authapi._visible_message('x "session_token":"abc secret' + "y" * 3000)
+    assert "abc" not in text and "secret" not in text
+
+
+def test_403_long_unbroken_message_is_backend_error(fake_api, cfg_home) -> None:
+    app = fake_api.url
+    _sign_in(app)
+    fake_api.handlers["/api/auth/cli/refresh"] = lambda _r: (403, {"detail": "z" * 5000})
+    assert main(["tasks", "list", "--app", app]) == 1
