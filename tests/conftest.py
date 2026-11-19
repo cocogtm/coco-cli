@@ -113,6 +113,9 @@ class _FakeWs:
         self.on_chat = None
         self.on_resume = None
         self.expire_resume = False
+        self.close_code = 4401
+        self.close_reason = "Token expired"
+        self.fail_connects = 0
 
 
 @pytest.fixture
@@ -165,8 +168,9 @@ def fake_ws():
         record = {"subprotocols": items, "frames": [], "token": token}
         api.conns.append(record)
         allowed = api.valid_tokens
-        if allowed is not None and token not in allowed:
-            await ws.close(4401)
+        if api.fail_connects > 0 or (allowed is not None and token not in allowed):
+            api.fail_connects = max(0, api.fail_connects - 1)
+            await ws.close(api.close_code, api.close_reason)
             return
         try:
             async for raw in ws:

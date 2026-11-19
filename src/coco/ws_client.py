@@ -28,6 +28,18 @@ class WsClosed(WsError):
     pass
 
 
+class LoginRevoked(AuthRejected):
+    """4401 with `CLI login revoked`, or any 4401 reason we do not know (fail closed)."""
+
+
+class TokenExpired(WsClosed):
+    """4401 `Token expired`: refresh the JWT, reconnect, resume."""
+
+
+class AuthUnavailable(WsClosed):
+    """1011 `auth check unavailable`: transient; keep the token and back off."""
+
+
 class WsTimeout(WsError):
     pass
 
@@ -41,6 +53,8 @@ class _NoRedirectConnect(ws_connect):
         return exc
 
 
+_EXPIRED_REASON = "Token expired"
+_UNAVAILABLE_REASON = "auth check unavailable"
 _ACCESS_TOKEN = re.compile(r"[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*")
 
 
@@ -134,7 +148,7 @@ class WsClient:
                     frame = await self.recv()
                     if frame.get("type") == "session":
                         return
-        except AuthRejected:
+        except (AuthRejected, TokenExpired, AuthUnavailable):
             await self.close()
             raise
         except TimeoutError:
@@ -202,6 +216,11 @@ class WsClient:
             self.last_seq = seq
 
     def _raise_closed(self, exc: ConnectionClosed) -> None:
-        if exc.rcvd is not None and exc.rcvd.code == 4401:
-            raise AuthRejected() from None
+        rcvd = exc.rcvd
+        if rcvd is not None and rcvd.code == 4401:
+            if rcvd.reason == _EXPIRED_REASON:
+                raise TokenExpired("connection closed") from None
+            raise LoginRevoked() from None
+        if rcvd is not None and rcvd.code == 1011 and rcvd.reason == _UNAVAILABLE_REASON:
+            raise AuthUnavailable("connection closed") from None
         raise WsClosed("connection closed") from None

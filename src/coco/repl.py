@@ -11,6 +11,9 @@ from coco.config import Exit
 from coco.output import err, notice, out
 from coco.ws_client import (
     AuthRejected,
+    AuthUnavailable,
+    LoginRevoked,
+    TokenExpired,
     WsClient,
     WsClosed,
     WsError,
@@ -23,6 +26,9 @@ from coco.ws_client import (
 _SIGNED_OUT = "not signed in; run `coco login`"
 _EXPIRED = "Your CLI login expired or was revoked. Run `coco login`."
 _REJECTED = "authentication rejected; run `coco login`"
+_REVOKED = "Your CLI login was revoked. Run `coco login`."
+_UNAVAILABLE = "login check unavailable; try again shortly"
+_BACKOFF = (1, 2, 4)  # seconds before each retry after a 1011 `auth check unavailable`
 
 # S5 replaces this with in-terminal cards
 _BLOCKED_KINDS = frozenset(
@@ -167,9 +173,13 @@ class Repl:
                 )
             except asyncio.CancelledError:
                 return await self._on_cancel()
+            except LoginRevoked:
+                return await self._revoked()
             except AuthRejected:
                 return await self._interrupted()
-            except WsClosed:
+            except WsClosed as exc:
+                if isinstance(exc, TokenExpired):
+                    self.access.invalidate()  # one refresh per close, on the reconnect
                 client = self._client
                 if sent:
                     # resume only when the server provably saw the chat; never resend it
@@ -227,11 +237,27 @@ class Repl:
         self._resume = None
         new_chat = self._new_chat
         attempt = 0
+        unavailable = 0
         while True:
             try:
                 await self._client.connect(resume=resume, new_chat=new_chat)
                 self._resume_sent = resume is not None
                 return None
+            except LoginRevoked:
+                return await self._revoked()
+            except TokenExpired:
+                attempt += 1
+                if attempt >= 2:
+                    return await self._revoked()
+                self.access.invalidate()
+                await self._client.close()
+            except AuthUnavailable:
+                await self._client.close()
+                if unavailable >= len(_BACKOFF):
+                    err(_UNAVAILABLE)
+                    return Exit.BACKEND
+                await asyncio.sleep(_BACKOFF[unavailable])
+                unavailable += 1
             except AuthRejected:
                 attempt += 1
                 if attempt >= 2:
@@ -258,6 +284,8 @@ class Repl:
             await self._read_until_end()
         except asyncio.CancelledError:
             raise
+        except LoginRevoked:
+            return await self._revoked()
         except AuthRejected:
             return await self._interrupted()
         except WsClosed:
@@ -266,6 +294,13 @@ class Repl:
         except WsError as exc:
             err(str(exc))
         return None
+
+    async def _revoked(self) -> int:
+        """Stop for good: no retry, no refresh; the stored login is useless now."""
+        await self._drop()
+        creds.delete(self.app)
+        err(_REVOKED)
+        return Exit.AUTH
 
     async def _interrupted(self) -> int | None:
         self.access.invalidate()
