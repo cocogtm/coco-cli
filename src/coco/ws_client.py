@@ -199,6 +199,12 @@ class WsClient:
         self._apply(frame)
         return frame
 
+    def buffered(self) -> bool:
+        """True while a received frame is waiting for `recv` (reads never block)."""
+        ws = self._ws
+        # ponytail: websockets' internal frame queue; no public peek (pinned 16.x)
+        return ws is not None and len(ws.recv_messages.frames) > 0
+
     async def close(self) -> None:
         ws = self._ws
         self._ws = None

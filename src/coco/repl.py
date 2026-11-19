@@ -327,9 +327,11 @@ class Repl:
         if client is None:
             return await self._mid_turn_close(WsClosed("connection closed"))
         try:
-            if not client.closed:
-                await client.send(cancel_frame())
-            await self._read_until_end()  # a closed socket still yields frames it buffered
+            # frames already received come first: a buffered `complete` must survive a failed cancel write
+            if not await self._read_until_end(buffered_only=True):
+                if not client.closed:
+                    await client.send(cancel_frame())
+                await self._read_until_end()  # a closed socket still yields frames it buffered
         except asyncio.CancelledError:
             raise
         except AuthRejected as exc:
@@ -340,6 +342,10 @@ class Repl:
             return await self._mid_turn_close(exc)
         except WsError as exc:
             err(str(exc))
+            return None
+        pending = client.close_error()  # the answer may have arrived on an already revoked socket
+        if isinstance(pending, LoginRevoked):
+            return await self._on_auth_close(pending)  # other closes: _open handles them next turn
         return None
 
     async def _on_auth_close(self, exc: BaseException) -> int | None:
@@ -392,8 +398,13 @@ class Repl:
         err("request interrupted; resend")
         return None
 
-    async def _read_until_end(self, *, resume_pending: bool = False) -> None:
+    async def _read_until_end(
+        self, *, resume_pending: bool = False, buffered_only: bool = False
+    ) -> bool:
+        """Render frames to the turn's end; True when it ended, False when `buffered_only` ran dry."""
         while True:
+            if buffered_only and not self._client.buffered():
+                return False
             frame = await self._client.recv()
             if resume_pending:
                 resume_pending = False
@@ -425,7 +436,7 @@ class Repl:
                 if isinstance(conversation_id, str):
                     self.conversation_id = conversation_id
                 self._announce()
-                return
+                return True
             if kind == "error":
                 message = frame.get("message")
                 line = "error: " + (message if isinstance(message, str) else "")
@@ -433,10 +444,10 @@ class Repl:
                 if code is not None:
                     line += f" ({code})"
                 err(line)
-                return
+                return True
             if kind == "cancelled":
                 out("cancelled")
-                return
+                return True
             if isinstance(kind, str) and kind in _BOOTSTRAP_CARDS and not frame.get("conversationId"):
                 out(f"{kind}: review in the web app: {self._card_url(frame)}")  # not this turn's
                 continue
@@ -444,7 +455,7 @@ class Repl:
                 if kind in _BLOCKED_KINDS:
                     self._report("blocked")
                 out(f"{kind}: answer in the web app: {self._card_url(frame)}")
-                return
+                return True
             if isinstance(kind, str):
                 notice(kind)
 

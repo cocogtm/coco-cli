@@ -7,7 +7,6 @@ import json
 import os
 import signal
 import sys
-import threading
 from types import SimpleNamespace
 
 import pytest
@@ -369,7 +368,7 @@ def test_ctrl_c_during_the_1011_backoff_exits_130(fake_ws, fake_api, cfg_home) -
 
 
 def test_second_ctrl_c_during_the_reconnect_after_cancel_exits_130(
-    fake_ws, fake_api, cfg_home
+    fake_ws, fake_api, cfg_home, monkeypatch
 ) -> None:
     async def on_chat(ws, _frame: dict) -> None:
         await ws.send(json.dumps({"type": "token", "content": "hi ", "seq": 1}))
@@ -382,7 +381,77 @@ def test_second_ctrl_c_during_the_reconnect_after_cancel_exits_130(
     save(fake_ws.url, {"refreshToken": "coco_cli_RT"})
     repl = _repl(fake_ws, fake_api)
     _sigint_in(repl, "_drop")  # the first teardown after the cancel
-    threading.Timer(0.6, os.kill, (os.getpid(), signal.SIGINT)).start()
+    real_out = repl_mod.out
+
+    def out_then_interrupt(text, **kwargs):
+        real_out(text, **kwargs)
+        if text == "hi ":
+            os.kill(os.getpid(), signal.SIGINT)  # the first Ctrl-C, once the token has streamed
+
+    monkeypatch.setattr(repl_mod, "out", out_then_interrupt)
     lines = iter(["hello", "/quit"])
     repl.read_line = lambda _p: next(lines)
     assert repl.run() == repl_mod._SIGINT
+
+
+def _wait_buffered(repl: Repl):
+    async def go():
+        await repl._open()
+        await repl._client.send({"type": "chat", "message": "hi"})
+        while not repl._client._ws.recv_messages.frames:
+            await asyncio.sleep(0.01)
+
+    return go
+
+
+def test_ctrl_c_keeps_a_buffered_answer_when_the_cancel_write_fails(
+    fake_ws, fake_api, cfg_home, capsys
+) -> None:
+    async def on_chat(ws, _frame: dict) -> None:
+        await ws.send(json.dumps({"type": "complete", "conversationId": "C1", "message": "kept answer", "seq": 1}))
+
+    fake_ws.on_chat = on_chat
+    save(fake_ws.url, {"refreshToken": "coco_cli_RT"})
+    repl = _repl(fake_ws, fake_api)
+
+    async def go():
+        try:
+            await _wait_buffered(repl)()
+
+            async def backpressure(_frame):
+                raise repl_mod.WsClosed("write failed")
+
+            repl._client.send = backpressure
+            return await asyncio.wait_for(repl._on_cancel(), 5)
+        finally:
+            await repl._drop()
+
+    assert asyncio.run(go()) is None
+    captured = capsys.readouterr()
+    assert "kept answer" in captured.out
+    assert "resend" not in captured.err
+
+
+def test_ctrl_c_drain_from_a_revoked_socket_exits_to_coco_login(
+    fake_ws, fake_api, cfg_home, capsys
+) -> None:
+    fake_ws.on_chat = _drop_after(
+        {"type": "complete", "conversationId": "C1", "message": "last answer"}, 4401, "CLI login revoked"
+    )
+    save(fake_ws.url, {"refreshToken": "coco_cli_RT"})
+    repl = _repl(fake_ws, fake_api)
+
+    async def go():
+        try:
+            await _wait_buffered(repl)()
+            while not repl._client.closed:
+                await asyncio.sleep(0.01)
+            return await asyncio.wait_for(repl._on_cancel(), 5)
+        finally:
+            await repl._drop()
+
+    assert asyncio.run(go()) == Exit.AUTH
+    captured = capsys.readouterr()
+    assert "last answer" in captured.out
+    assert "coco login" in captured.err
+    assert load(fake_ws.url) is None
