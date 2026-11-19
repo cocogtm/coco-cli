@@ -79,6 +79,7 @@ class Repl:
         self._new_chat = False
         self._reported: str | None = None
         self._streamed = False
+        self._got_frame = False
 
     def run(self) -> int:
         entry = creds.load(self.app)
@@ -93,7 +94,8 @@ class Repl:
             try:
                 while True:
                     try:
-                        self._report("idle")
+                        if self._reported != "blocked":
+                            self._report("idle")
                         line = self.read_line("> ")
                     except (KeyboardInterrupt, EOFError):
                         out("")
@@ -140,6 +142,7 @@ class Repl:
         self._new_chat = bool(frame.get("startNew"))
         self._streamed = False
         sent = False
+        self._got_frame = False
         for _attempt in range(3):
             try:
                 status = await self._open()
@@ -157,7 +160,9 @@ class Repl:
                     just_sent = True
                     self._started = True
                     self._new_chat = False
-                await self._read_until_end(resume_pending=resume_sent and just_sent)
+                await self._read_until_end(
+                    resume_pending=resume_sent, mid_turn=not just_sent
+                )
             except asyncio.CancelledError:
                 return await self._on_cancel()
             except AuthRejected:
@@ -165,7 +170,12 @@ class Repl:
             except WsClosed:
                 client = self._client
                 if sent:
-                    if client is not None and isinstance(client.session_token, str):
+                    # resume only when the server provably saw the chat; never resend it
+                    if (
+                        self._got_frame
+                        and client is not None
+                        and isinstance(client.session_token, str)
+                    ):
                         self._resume = (client.session_token, client.last_seq)
                         await self._drop()
                         continue
@@ -195,7 +205,8 @@ class Repl:
     async def _open(self) -> int | None:
         client = self._client
         if client is not None:
-            # the loop idles between turns: let a server close that already arrived be seen
+            # ponytail: optimisation only (lets a close that already arrived be seen);
+            # correctness rests on _got_frame, not on this timer
             await asyncio.sleep(0.05)
         if client is not None and not client.closed:
             return None
@@ -272,9 +283,12 @@ class Repl:
         err("request interrupted; resend")
         return None
 
-    async def _read_until_end(self, *, resume_pending: bool = False) -> None:
+    async def _read_until_end(
+        self, *, resume_pending: bool = False, mid_turn: bool = False
+    ) -> None:
         while True:
             frame = await self._client.recv()
+            self._got_frame = True
             if resume_pending:
                 resume_pending = False
                 message = frame.get("message")
@@ -283,6 +297,9 @@ class Repl:
                     and isinstance(message, str)
                     and _rejected_resume(message)
                 ):
+                    if mid_turn:
+                        err("request interrupted; resend")
+                        return
                     continue
             kind = frame.get("type")
             if kind == "token":

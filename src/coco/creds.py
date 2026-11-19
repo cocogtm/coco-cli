@@ -35,12 +35,15 @@ def _keep(entry: dict) -> dict:
 
 
 def _tighten(target: Path) -> None:
-    if stat.S_IMODE(target.stat().st_mode) & 0o077:
-        os.chmod(target, 0o600)
-        err("credentials file permissions were too open; tightened to 0600")
-    directory = target.parent
-    if stat.S_IMODE(directory.stat().st_mode) & 0o077:
-        os.chmod(directory, 0o700)
+    try:
+        if stat.S_IMODE(target.stat().st_mode) & 0o077:
+            os.chmod(target, 0o600)
+            err("credentials file permissions were too open; tightened to 0600")
+        directory = target.parent
+        if stat.S_IMODE(directory.stat().st_mode) & 0o077:
+            os.chmod(directory, 0o700)
+    except OSError as exc:
+        err(f"could not tighten credentials permissions: {exc.strerror or exc}")
 
 
 def _read_store() -> dict[str, dict]:

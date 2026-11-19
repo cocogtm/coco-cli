@@ -68,3 +68,21 @@ def test_belief_review_links_without_blocked(
     link = f"{fake_ws.url}/coco?session=C1"
     assert f"belief_review: answer in the web app: {link}" in capsys.readouterr().out
     assert "blocked" not in states
+
+
+def test_no_idle_report_right_after_blocked(
+    fake_ws, fake_api, cfg_home, monkeypatch
+) -> None:
+    save(fake_ws.url, {"refreshToken": "coco_cli_RT"})
+    states = _states(monkeypatch)
+
+    async def on_chat(ws, _frame: dict) -> None:
+        await ws.send(json.dumps({"type": "approval_needed", "conversationId": "C1"}))
+
+    fake_ws.on_chat = on_chat
+    Repl(
+        fake_ws.url,
+        read_line=_read(["hello", "/quit"]),
+        access=AccessToken(fake_api.url, "coco_cli_RT"),
+    ).run()
+    assert states[states.index("blocked") + 1 :][:1] != ["idle"]

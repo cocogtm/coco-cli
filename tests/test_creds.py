@@ -90,3 +90,17 @@ def test_open_permissions_are_tightened(cfg_home, capsys) -> None:
     assert stat.S_IMODE(target.stat().st_mode) == 0o600
     warning = "credentials file permissions were too open; tightened to 0600"
     assert capsys.readouterr().err.count(warning) == 1
+
+
+def test_tighten_chmod_failure_is_not_a_traceback(cfg_home, capsys, monkeypatch) -> None:
+    target = path()
+    target.parent.mkdir(parents=True)
+    target.write_text("{}", encoding="utf-8")
+    os.chmod(target, 0o644)
+
+    def deny(*_args) -> None:
+        raise PermissionError(1, "Operation not permitted")
+
+    monkeypatch.setattr(os, "chmod", deny)
+    assert load("https://app.example") is None
+    assert "could not tighten" in capsys.readouterr().err
