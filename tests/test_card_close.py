@@ -138,3 +138,40 @@ def test_line_typed_at_a_cancelled_card_prompt_reaches_the_next_prompt(cfg_home)
 
     assert asyncio.run(scenario()) == "hello after ctrl-c"
     assert len(calls) == 1  # one stdin reader, never two
+
+
+def test_ctrl_c_during_the_herdr_report_never_shows_the_card_prompt(cfg_home) -> None:
+    import asyncio
+    import threading
+
+    in_report, release = threading.Event(), threading.Event()
+    prompts: list[str] = []
+
+    def read_line(prompt: str) -> str:
+        prompts.append(prompt)
+        return "typed at the chat prompt"
+
+    repl = Repl("http://127.0.0.1:1", read_line=read_line, interactive=True)
+
+    def slow_report(state: str) -> None:
+        in_report.set()
+        release.wait(5)
+
+    repl._report = slow_report  # type: ignore[method-assign]
+
+    async def scenario() -> str:
+        task = asyncio.ensure_future(repl._card("approval_needed", _CARD))
+        while not in_report.is_set():
+            await asyncio.sleep(0.01)
+        task.cancel()  # Ctrl-C while the report runs, before any prompt is drawn
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+        waiter = asyncio.ensure_future(repl._prompt())
+        await asyncio.sleep(0.05)
+        release.set()
+        return await asyncio.wait_for(waiter, 3)
+
+    assert asyncio.run(scenario()) == "typed at the chat prompt"
+    assert prompts == ["> "]  # the stale card prompt was never drawn

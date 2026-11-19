@@ -66,6 +66,9 @@ def _rejected_resume(message: str) -> bool:
     )
 
 
+_RETRY = object()  # a stale card reader released stdin without reading: the prompt reads itself
+
+
 class Repl:
     def __init__(
         self, app: str, *, conversation=None, read_line=input, access=None, interactive=None
@@ -113,7 +116,9 @@ class Repl:
             return value  # type: ignore[return-value]
         if self._reading:  # that stale reader still owns stdin; its next line is ours
             self._orphan_wait = asyncio.get_running_loop().create_future()
-            return await self._orphan_wait
+            line = await self._orphan_wait
+            if line is not _RETRY:
+                return line
         return await self._on_thread(lambda: self.read_line("> "))
 
     def _orphaned(self, failed: bool, value: object) -> None:
@@ -125,7 +130,7 @@ class Repl:
             wait, self._orphan_wait = self._orphan_wait, None
             if wait is not None and not wait.done():
                 (wait.set_exception if failed else wait.set_result)(value)
-            else:
+            elif value is not _RETRY:
                 self._carry = (failed, value)
 
         try:
@@ -623,7 +628,8 @@ class Repl:
         self._reading = True  # claim stdin before anything slow, so a Ctrl-C here is still handed off
         try:
             self._report("blocked")
-            line = self.read_line(prompt)  # once claimed, a stale read hands its line over below
+            # cancelled during the report: never draw a card prompt nobody can answer
+            line = _RETRY if stale() else self.read_line(prompt)  # a stale read hands its line over below
         except BaseException as exc:
             if stale():
                 self._orphaned(True, exc)
@@ -631,7 +637,7 @@ class Repl:
             self._reading = False
             raise
         if stale():
-            self._orphaned(False, line)
+            self._orphaned(False, line)  # _RETRY: nothing was read, the chat prompt reads itself
             raise cards.Abort
         self._reading = False
         return line

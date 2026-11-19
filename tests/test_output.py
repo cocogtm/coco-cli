@@ -9,3 +9,13 @@ def test_out_strips_control_chars_keeps_newline_tab(capsys) -> None:
 def test_redact_approval_keys_and_values() -> None:
     got = redact_approval({"Api-Key": "k", "x": ["cookie: a=b", "ok"], "n": 3})
     assert got == {"Api-Key": "[redacted]", "x": ["cookie: [redacted]", "ok"], "n": 3}
+
+
+def test_redact_approval_free_text_secret_assignments() -> None:
+    from coco.output import redact_approval
+
+    text = "use code_verifier=abc123 and codeVerifier: def456, refreshToken=ghi789 plus coco_cli_RT-xyz ok"
+    shown = redact_approval(text)
+    for leak in ("abc123", "def456", "ghi789", "coco_cli_RT-xyz"):
+        assert leak not in shown
+    assert redact_approval("verify the code by hand") == "verify the code by hand"

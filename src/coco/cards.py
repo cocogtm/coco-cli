@@ -216,6 +216,7 @@ def approval_batch_ready(frame: dict, ask, st: Turn) -> list[dict] | None:
     if not isinstance(ids, list) or not ids or not all(isinstance(i, str) for i in ids):
         return None
     live: list[dict] = []
+    heads: dict[str, str] = {}
     reject_only = False
     for number, tid in enumerate(ids, 1):
         head = f"[{number}/{len(ids)}]"
@@ -228,14 +229,21 @@ def approval_batch_ready(frame: dict, ask, st: Turn) -> list[dict] | None:
             out(f"{head} {tid} (not received)")
             reject_only = True
         else:
-            out(head)
-            _print(_approval_lines(member))
+            heads[tid] = head
+            if _classify(member) != "clarify":  # a question is shown right before its own answer
+                out(head)
+                _print(_approval_lines(member))
             if _classify(member) == "unknown":
                 out("unrecognised action")
                 reject_only = True
             live.append(member)
     if not live:
         return []
+    if reject_only:  # clarifications are rejected unasked: show them now
+        for m in live:
+            if _classify(m) == "clarify":
+                out(heads[m["taskId"]])
+                _print(_approval_lines(m))
     clarify = [m for m in live if _classify(m) == "clarify"]
     plain = [m for m in live if m not in clarify]
     note = ""
@@ -255,6 +263,8 @@ def approval_batch_ready(frame: dict, ask, st: Turn) -> list[dict] | None:
     for index, member in enumerate(live):
         last = index == len(live) - 1
         if member in clarify and not reject_only:
+            out(heads[member["taskId"]])
+            _print(_approval_lines(member))
             replies.append(_clarify(member, ask))  # an answer must come from the user
             continue
         replies.append(

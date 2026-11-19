@@ -33,6 +33,9 @@ _HEADER = re.compile(
     r"(?i)\b((?:proxy-)?authorization|cookie|set-cookie"
     r"|[a-z0-9-]*(?:api[-_]?key|token|secret)[a-z0-9-]*)\s*:\s*[^\r\n]+"
 )
+_SECRET_ASSIGN = re.compile(
+    r"(?i)\b(code[_-]?verifier|refresh[_-]?token)\b(\s*[:=]\s*)[\"']?[^\"',;\s}]+"
+)
 _COOKIE = re.compile(
     r"(?i)\b(cookie|session(?:id|[_-]?token)?|sid|csrf(?:[_-]?token)?|xsrf(?:[_-]?token)?)\b"
     r"\s*=\s*[\"']?[^'\";,\s}]+"
@@ -61,6 +64,8 @@ def redact_approval(value):
                 pass
         text = _HEADER.sub(lambda m: f"{m.group(1)}: [redacted]", value)
         text = _VALUE.sub(lambda m: f"{m.group(1)}=[redacted]", text)
+        text = _SECRET_ASSIGN.sub(lambda m: f"{m.group(1)}=[redacted]", text)
+        text = _CLI_TOKEN.sub("[redacted]", text)
         return _COOKIE.sub(lambda m: f"{m.group(1)}=[redacted]", text)
     return value
 

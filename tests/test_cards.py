@@ -277,3 +277,22 @@ def test_declined_mixed_batch_keeps_the_reason_on_the_rejected_write() -> None:
     lines = iter(["n too expensive", "1"])
     replies = cards.approval_batch_ready({"taskIds": ["P", "C"]}, lambda _p: next(lines), st)
     assert {r["taskId"]: r for r in replies}["P"]["responseText"] == "too expensive"
+
+
+def test_each_clarify_question_is_shown_right_before_its_answer(capsys) -> None:
+    from coco import cards
+
+    st = cards.Turn()
+    st.pending = {
+        t: {"type": "approval_needed", "taskId": t, "toolName": "clarify", "description": d}
+        for t, d in (("B", "Billing contact?"), ("T", "Technical contact?"))
+    }
+    seen: list[str] = []
+
+    def ask(_prompt: str) -> str:
+        seen.append(capsys.readouterr().out)
+        return "/skip"
+
+    cards.approval_batch_ready({"taskIds": ["B", "T"]}, ask, st)
+    assert "Billing" in seen[0] and "Technical" not in seen[0]
+    assert "Technical" in seen[1] and "Billing" not in seen[1]
