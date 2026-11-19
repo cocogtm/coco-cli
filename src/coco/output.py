@@ -34,7 +34,7 @@ _HEADER = re.compile(
     r"|[a-z0-9-]*(?:api[-_]?key|token|secret)[a-z0-9-]*)\s*:\s*[^\r\n]+"
 )
 _SECRET_ASSIGN = re.compile(
-    r"(?i)\b(code[_-]?verifier|refresh[_-]?token)\b(\s*[:=]\s*)[\"']?[^\"',;\s}]+"
+    r"(?i)\b(code[_-]?verifier|refresh[_-]?token)\b[\"']?(\s*[:=]\s*)[\"']?[^\"',;\s}]+"
 )
 _COOKIE = re.compile(
     r"(?i)\b(cookie|session(?:id|[_-]?token)?|sid|csrf(?:[_-]?token)?|xsrf(?:[_-]?token)?)\b"

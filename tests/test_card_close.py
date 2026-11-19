@@ -175,3 +175,35 @@ def test_ctrl_c_during_the_herdr_report_never_shows_the_card_prompt(cfg_home) ->
 
     assert asyncio.run(scenario()) == "typed at the chat prompt"
     assert prompts == ["> "]  # the stale card prompt was never drawn
+
+
+def test_line_typed_at_a_cancelled_card_prompt_is_echoed_behind_the_chat_prompt(cfg_home, capsys) -> None:
+    import asyncio
+    import threading
+
+    gate, reading = threading.Event(), threading.Event()
+
+    def read_line(prompt: str) -> str:
+        reading.set()
+        gate.wait(5)
+        return "n"
+
+    repl = Repl("http://127.0.0.1:1", read_line=read_line, interactive=True)
+
+    async def scenario() -> str:
+        task = asyncio.ensure_future(repl._card("approval_needed", _CARD))
+        while not reading.is_set():
+            await asyncio.sleep(0.01)
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+        waiter = asyncio.ensure_future(repl._prompt())
+        await asyncio.sleep(0.05)
+        gate.set()
+        return await asyncio.wait_for(waiter, 3)
+
+    capsys.readouterr()
+    assert asyncio.run(scenario()) == "n"
+    assert "> n" in capsys.readouterr().out  # the user sees `> ` and what goes out as chat

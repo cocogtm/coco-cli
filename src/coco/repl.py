@@ -113,11 +113,13 @@ class Repl:
             self._carry = None
             if failed:
                 raise value  # type: ignore[misc]
+            print(f"> {value}")  # the user never saw `> ` when typing it: show what goes out as chat
             return value  # type: ignore[return-value]
         if self._reading:  # that stale reader still owns stdin; its next line is ours
             self._orphan_wait = asyncio.get_running_loop().create_future()
             line = await self._orphan_wait
             if line is not _RETRY:
+                print(f"> {line}")  # typed at the card prompt: show it behind `> ` before it is sent
                 return line
         return await self._on_thread(lambda: self.read_line("> "))
 

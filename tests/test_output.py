@@ -19,3 +19,12 @@ def test_redact_approval_free_text_secret_assignments() -> None:
     for leak in ("abc123", "def456", "ghi789", "coco_cli_RT-xyz"):
         assert leak not in shown
     assert redact_approval("verify the code by hand") == "verify the code by hand"
+
+
+def test_redact_approval_quoted_secret_keys_in_prose() -> None:
+    from coco.output import redact_approval
+
+    text = 'Request body: {"code_verifier":"v-123","codeVerifier": "v-456","refreshToken":"r-789"} sent'
+    shown = redact_approval(text)
+    for leak in ("v-123", "v-456", "r-789"):
+        assert leak not in shown
