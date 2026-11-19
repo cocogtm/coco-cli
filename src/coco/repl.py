@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 import urllib.parse
 
 from coco import creds, herdr
@@ -104,6 +105,31 @@ class Repl:
         self._expiries = 0
         self._unavailable = 0
         self._after_expiry = False
+        self._revoked_seen = False
+
+    async def _prompt(self) -> str:
+        """read_line on a daemon thread, so the loop keeps parsing the socket while the prompt waits."""
+        loop = asyncio.get_running_loop()
+        fut: asyncio.Future = loop.create_future()
+
+        def deliver(setter, value) -> None:
+            if not fut.done():
+                setter(value)
+
+        def work() -> None:
+            try:
+                value = self.read_line("> ")
+            except BaseException as exc:  # noqa: BLE001 - EOFError and friends go back to the loop
+                setter, value = fut.set_exception, exc
+            else:
+                setter = fut.set_result
+            try:
+                loop.call_soon_threadsafe(deliver, setter, value)
+            except RuntimeError:  # the loop is gone (Ctrl-C): nobody is waiting
+                pass
+
+        threading.Thread(target=work, daemon=True).start()
+        return await fut
 
     def run(self) -> int:
         entry = creds.load(self.app)
@@ -124,7 +150,7 @@ class Repl:
                         if status is not None:
                             code = status
                             break
-                        line = self.read_line("> ")
+                        line = runner.run(self._prompt())
                     except (KeyboardInterrupt, EOFError):
                         out("")
                         break
@@ -155,8 +181,10 @@ class Repl:
                     if status is not None:
                         code = status
                         break
-                if code == Exit.OK:  # a revoked close that landed with the last answer
+                try:  # a revoked close beats any other exit code
                     code = runner.run(self._revoke_check()) or code
+                except KeyboardInterrupt:  # the hint and the delete ran before the first await
+                    code = Exit.AUTH if self._revoked_seen else code
             finally:
                 herdr.release()
                 client = self._client
@@ -285,6 +313,8 @@ class Repl:
             and isinstance(client.session_token, str)
         ):
             self._resume = (client.session_token, client.last_seq)
+        if client is not None:
+            await client.close()  # the old reader goes with it
         self._client = WsClient(self.app, self.access)
         resume = self._resume
         self._resume = None
@@ -382,10 +412,17 @@ class Repl:
 
     async def _revoked(self, message: str = _REVOKED) -> int | None:
         """The stored login is dead: no retry, no refresh, no inline login. Exit to `coco login`."""
-        await self._drop()
+        self._revoked_seen = True
         self._resume = None
-        creds.delete(self.app, only_if_refresh=self.access.refresh_token)  # never a newer login
-        err(message)
+        err(message)  # first: a store that cannot be rewritten must not hide the way out
+        try:
+            creds.delete(self.app, only_if_refresh=self.access.refresh_token)  # never a newer login
+        except Exception:  # noqa: BLE001, S110
+            pass
+        try:
+            await self._drop()
+        except asyncio.CancelledError:  # Ctrl-C during teardown: the run is ending at AUTH anyway
+            pass
         return Exit.AUTH
 
     async def _interrupted(self) -> int | None:

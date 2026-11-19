@@ -110,7 +110,9 @@ class WsClient:
         self.session_token: str | None = None
         self.last_seq = 0
         self._ws = None
-        self._inbox: asyncio.Queue = asyncio.Queue(maxsize=16)  # whole messages, or the end
+        # ponytail: unbounded queue, one turn's output in memory; bound it only if turns can stream unbounded output
+        self._inbox: asyncio.Queue = asyncio.Queue()  # whole messages, or the end; the reader never blocks
+        self._last_close: WsError | AuthRejected | None = None
         self._pump_task: asyncio.Task | None = None
 
     @property
@@ -123,6 +125,7 @@ class WsClient:
     async def connect(
         self, resume: tuple[str, int] | None = None, new_chat: bool = False
     ) -> None:
+        self._last_close = None
         token = self.access.get()
         if not isinstance(token, str) or _ACCESS_TOKEN.fullmatch(token) is None:
             raise AuthRejected()
@@ -224,18 +227,26 @@ class WsClient:
         pump, self._pump_task = self._pump_task, None
         if pump is not None:
             pump.cancel()
+            await asyncio.wait({pump})  # no leaked reader; never raises into a cancelled caller
         if ws is None:
             return
         try:
             await ws.close()
-        except Exception:  # noqa: BLE001
-            return
+        except Exception:  # noqa: BLE001, S110
+            pass
+        found = self._classify_ws(ws)
+        if found is not None:
+            self._last_close = found  # survives the teardown so the exit check still sees it
 
     def close_error(self) -> WsError | AuthRejected | None:
         """The v1.2 auth close the server already sent on this socket, if any."""
         ws = self._ws
         if ws is None:
-            return None
+            return self._last_close
+        return self._classify_ws(ws)
+
+    @staticmethod
+    def _classify_ws(ws) -> WsError | AuthRejected | None:
         rcvd = ws.protocol.close_rcvd  # close_code/close_reason stay None while CLOSING
         if rcvd is not None:
             return _classify(rcvd.code, rcvd.reason or "")

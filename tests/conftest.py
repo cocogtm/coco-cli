@@ -113,6 +113,7 @@ class _FakeWs:
         self.on_chat = None
         self.on_resume = None
         self.on_cancel = None
+        self.on_session = None  # replaces the `session` reply to session_ready
         self.expire_resume = False
         self.close_code = 4401
         self.close_reason = ""  # a legacy server closes 4401 with no reason
@@ -185,6 +186,9 @@ def fake_ws():
                     continue
                 record["frames"].append(frame)
                 if frame.get("type") == "session_ready":
+                    if api.on_session is not None:
+                        await api.on_session(ws, frame)
+                        continue
                     # the real backend sends `token` here
                     await ws.send(json.dumps({"type": "session", "token": "S1"}))
                     continue
