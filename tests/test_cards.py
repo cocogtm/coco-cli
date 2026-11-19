@@ -263,3 +263,17 @@ def test_declined_mixed_batch_still_asks_the_clarification_itself() -> None:
     by_id = {r["taskId"]: r for r in replies}
     assert by_id["P"]["approved"] is False
     assert by_id["C"]["approved"] is True and by_id["C"]["responseText"] == "x"
+
+
+def test_declined_mixed_batch_keeps_the_reason_on_the_rejected_write() -> None:
+    from coco import cards
+
+    st = cards.Turn()
+    plain = {"type": "approval_needed", "taskId": "P", "toolName": "hubspot_create_note",
+             "description": "d", "payload": {"type": "hubspot_write"}}
+    clar = {"type": "approval_needed", "taskId": "C", "toolName": "clarify", "description": "q",
+            "toolArgs": {"choices": ["x"]}}
+    st.pending = {"P": plain, "C": clar}
+    lines = iter(["n too expensive", "1"])
+    replies = cards.approval_batch_ready({"taskIds": ["P", "C"]}, lambda _p: next(lines), st)
+    assert {r["taskId"]: r for r in replies}["P"]["responseText"] == "too expensive"

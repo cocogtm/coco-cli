@@ -112,7 +112,10 @@ def test_line_typed_at_a_cancelled_card_prompt_reaches_the_next_prompt(cfg_home)
     gate = threading.Event()
     reading = threading.Event()
 
+    calls: list[str] = []
+
     def read_line(prompt: str) -> str:
+        calls.append(prompt)
         reading.set()
         gate.wait(5)
         return "hello after ctrl-c"
@@ -134,3 +137,4 @@ def test_line_typed_at_a_cancelled_card_prompt_reaches_the_next_prompt(cfg_home)
         return await asyncio.wait_for(waiter, 3)
 
     assert asyncio.run(scenario()) == "hello after ctrl-c"
+    assert len(calls) == 1  # one stdin reader, never two

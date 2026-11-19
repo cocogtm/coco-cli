@@ -251,6 +251,7 @@ def approval_batch_ready(frame: dict, ask, st: Turn) -> list[dict] | None:
         approve = choice == "y"
     cancel = not approve and not clarify
     replies = []
+    last_plain = max((i for i, m in enumerate(live) if m not in clarify or reject_only), default=-1)
     for index, member in enumerate(live):
         last = index == len(live) - 1
         if member in clarify and not reject_only:
@@ -260,7 +261,7 @@ def approval_batch_ready(frame: dict, ask, st: Turn) -> list[dict] | None:
             approval_response_frame(
                 member["taskId"],
                 approve,
-                note if last and not approve and note else None,
+                note if index == last_plain and not approve and note else None,
                 cancel and last,
             )
         )

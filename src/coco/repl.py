@@ -620,10 +620,10 @@ class Repl:
 
         if stale():
             raise cards.Abort
-        self._report("blocked")
-        self._reading = True
+        self._reading = True  # claim stdin before anything slow, so a Ctrl-C here is still handed off
         try:
-            line = self.read_line(prompt)
+            self._report("blocked")
+            line = self.read_line(prompt)  # once claimed, a stale read hands its line over below
         except BaseException as exc:
             if stale():
                 self._orphaned(True, exc)
