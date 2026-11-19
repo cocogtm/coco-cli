@@ -11,6 +11,7 @@ import urllib.parse
 import urllib.request
 
 from coco import authapi
+from coco.config import _LOCAL_HOSTS
 
 MAX_BYTES = 10_485_760
 
@@ -28,15 +29,15 @@ def read_csv(path: str) -> tuple[bytes, str]:
         if not stat.S_ISREG(os.lstat(path).st_mode):
             raise AttachError("not a regular file")
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    except OSError:
+        with os.fdopen(fd, "rb") as handle:
+            info = os.fstat(handle.fileno())
+            if not stat.S_ISREG(info.st_mode):
+                raise AttachError("not a regular file")
+            if info.st_size > MAX_BYTES:
+                raise AttachError("file too large (10 MiB max)")
+            data = handle.read(MAX_BYTES + 1)
+    except (OSError, ValueError):
         raise AttachError("cannot read file") from None
-    with os.fdopen(fd, "rb") as handle:
-        info = os.fstat(handle.fileno())
-        if not stat.S_ISREG(info.st_mode):
-            raise AttachError("not a regular file")
-        if info.st_size > MAX_BYTES:
-            raise AttachError("file too large (10 MiB max)")
-        data = handle.read(MAX_BYTES + 1)
     if len(data) > MAX_BYTES:
         raise AttachError("file too large (10 MiB max)")
     return data, name
@@ -60,7 +61,7 @@ def _put(app: str, url: str, data: bytes) -> None:
     if url.startswith("/"):
         url = app.rstrip("/") + url
     parts = urllib.parse.urlsplit(url)
-    if parts.scheme != "https" and not (parts.scheme == "http" and app.startswith("http://")):
+    if parts.scheme != "https" and not (parts.scheme == "http" and parts.hostname in _LOCAL_HOSTS):
         raise AttachError("upload URL is not https")
     # signed URL: never send our bearer token to it
     request = urllib.request.Request(

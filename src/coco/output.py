@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import sys
 
@@ -53,6 +54,11 @@ def redact_approval(value):
     if isinstance(value, list):
         return [redact_approval(item) for item in value]
     if isinstance(value, str):
+        if value.lstrip()[:1] in ("{", "["):
+            try:
+                return json.dumps(redact_approval(json.loads(value)), indent=2)
+            except ValueError:
+                pass
         text = _HEADER.sub(lambda m: f"{m.group(1)}: [redacted]", value)
         text = _VALUE.sub(lambda m: f"{m.group(1)}=[redacted]", text)
         return _COOKIE.sub(lambda m: f"{m.group(1)}=[redacted]", text)
