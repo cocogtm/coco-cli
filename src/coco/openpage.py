@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import contextlib
 import re
-import sys
 import webbrowser
 
 from coco.config import Exit
+from coco.output import err, out
 
 _NAMES = (
     "coco",
@@ -48,7 +49,10 @@ def open_page(app: str, page: str, opener=webbrowser.open) -> int:
     try:
         path = resolve(page)
     except ValueError as exc:
-        print(exc, file=sys.stderr)
+        err(str(exc))
         return Exit.CONFIG
-    opener(f"{app}{path}")
+    url = f"{app}{path}"
+    out(url)
+    with contextlib.suppress(webbrowser.Error, OSError):
+        opener(url)
     return Exit.OK

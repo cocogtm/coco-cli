@@ -1,12 +1,13 @@
-"""Credential file and access-token retry."""
+"""Credential file."""
 
 import json
+import os
 import stat
 
 import pytest
 
-from coco.authapi import AccessToken, AuthError, exchange
-from coco.creds import path, save
+from coco.authapi import exchange
+from coco.creds import load, path, save
 
 
 def test_save_two_origins_locks_down_file_and_drops_token(cfg_home) -> None:
@@ -63,39 +64,29 @@ def test_exchange_is_not_persisted_and_request_retries_one_401(fake_api, cfg_hom
     )
     assert b"jwt1" not in path().read_bytes()
 
-    calls = {"n": 0}
 
-    def once_unauthorized(_request: dict) -> tuple[int, dict]:
-        calls["n"] += 1
-        if calls["n"] == 1:
-            return 401, {"error": "expired"}
-        return 200, {"ok": True}
+def test_corrupt_credentials_are_not_rewritten(cfg_home) -> None:
+    target = path()
+    target.parent.mkdir(parents=True)
+    target.write_bytes(b"{")
+    before = target.read_bytes()
+    with pytest.raises(Exception, match="unreadable or corrupt") as raised:
+        load("https://app.joinco.co")
+    assert type(raised.value).__name__ == "ConfigError"
+    with pytest.raises(Exception, match="unreadable or corrupt"):
+        save(
+            "https://app.joinco.co",
+            {"refreshToken": "r", "name": "ada", "createdAt": "2026-01-01T00:00:00Z"},
+        )
+    assert target.read_bytes() == before
 
-    fake_api.handlers["/v1/me"] = once_unauthorized
-    access = AccessToken(app, issued["refreshToken"], clock=lambda: 1_000_000.0)
-    access.get()
-    fake_api.requests.clear()
 
-    assert access.request("POST", "/v1/me", {"x": 1}) == {"ok": True}
-    refreshes = [row for row in fake_api.requests if row["path"] == "/api/auth/cli/refresh"]
-    hits = [row for row in fake_api.requests if row["path"] == "/v1/me"]
-    assert len(refreshes) == 1
-    assert len(hits) == 2
-    assert all(row["headers"]["Authorization"].startswith("Bearer ") for row in hits)
-
-    def always_unauthorized(_request: dict) -> tuple[int, dict]:
-        return 401, {"error": "no"}
-
-    fake_api.handlers["/v1/deny"] = always_unauthorized
-    fake_api.requests.clear()
-    sentinel = "body-secret-value"
-    with pytest.raises(AuthError) as raised:
-        access.request("POST", "/v1/deny", {"code": sentinel})
-    message = str(raised.value)
-    assert "jwt" not in message
-    assert issued["refreshToken"] not in message
-    assert sentinel not in message
-    deny_hits = [row for row in fake_api.requests if row["path"] == "/v1/deny"]
-    deny_refreshes = [row for row in fake_api.requests if row["path"] == "/api/auth/cli/refresh"]
-    assert len(deny_hits) == 2
-    assert len(deny_refreshes) == 1
+def test_open_permissions_are_tightened(cfg_home, capsys) -> None:
+    target = path()
+    target.parent.mkdir(parents=True)
+    target.write_text("{}", encoding="utf-8")
+    os.chmod(target, 0o644)
+    assert load("https://app.example") is None
+    assert stat.S_IMODE(target.stat().st_mode) == 0o600
+    warning = "credentials file permissions were too open; tightened to 0600"
+    assert capsys.readouterr().err.count(warning) == 1

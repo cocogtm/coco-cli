@@ -4,10 +4,16 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 import tempfile
 from pathlib import Path
 
+from coco.config import ConfigError
+from coco.output import err
+
 _KEEP = ("refreshToken", "loginId", "name", "createdAt")
+_CORRUPT = "credentials file is unreadable or corrupt; fix or remove it"
+_UNWRITABLE = "cannot write credentials"
 
 
 def path() -> Path:
@@ -28,18 +34,30 @@ def _keep(entry: dict) -> dict:
     return kept
 
 
+def _tighten(target: Path) -> None:
+    if stat.S_IMODE(target.stat().st_mode) & 0o077:
+        os.chmod(target, 0o600)
+        err("credentials file permissions were too open; tightened to 0600")
+    directory = target.parent
+    if stat.S_IMODE(directory.stat().st_mode) & 0o077:
+        os.chmod(directory, 0o700)
+
+
 def _read_store() -> dict[str, dict]:
     target = path()
     try:
         text = target.read_text(encoding="utf-8")
-    except (OSError, UnicodeError):
+    except FileNotFoundError:
         return {}
+    except (OSError, UnicodeError):
+        raise ConfigError(_CORRUPT) from None
+    _tighten(target)
     try:
         data = json.loads(text)
     except json.JSONDecodeError:
-        return {}
+        raise ConfigError(_CORRUPT) from None
     if not isinstance(data, dict):
-        return {}
+        raise ConfigError(_CORRUPT)
     store: dict[str, dict] = {}
     for key, entry in data.items():
         if isinstance(key, str) and isinstance(entry, dict):
@@ -47,25 +65,36 @@ def _read_store() -> dict[str, dict]:
     return store
 
 
+def _discard(temporary: Path | None) -> None:
+    if temporary is None or not temporary.exists():
+        return
+    try:
+        temporary.unlink()
+    except OSError:
+        return
+
+
 def _write_store(store: dict[str, dict]) -> None:
     target = path()
     directory = target.parent
-    directory.mkdir(parents=True, mode=0o700, exist_ok=True)
-    os.chmod(directory, 0o700)
-    descriptor, tmp_name = tempfile.mkstemp(prefix=".credentials-", dir=directory)
-    temporary = Path(tmp_name)
+    temporary: Path | None = None
     try:
+        directory.mkdir(parents=True, mode=0o700, exist_ok=True)
+        os.chmod(directory, 0o700)
+        descriptor, tmp_name = tempfile.mkstemp(prefix=".credentials-", dir=directory)
+        temporary = Path(tmp_name)
         with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-            os.chmod(temporary, 0o600)
             json.dump(store, handle)
             handle.flush()
             os.fsync(handle.fileno())
         os.replace(temporary, target)
+        temporary = None
+    except OSError:
+        _discard(temporary)
+        raise ConfigError(_UNWRITABLE) from None
     except Exception:
-        if temporary.exists():
-            temporary.unlink()
+        _discard(temporary)
         raise
-    os.chmod(target, 0o600)
 
 
 def load(app: str) -> dict | None:
@@ -76,7 +105,14 @@ def load(app: str) -> dict | None:
 
 
 def save(app: str, entry: dict) -> None:
-    store = _read_store()
+    try:
+        store = _read_store()
+    except ConfigError:
+        # A missing path (parent is not a directory) is a write failure.
+        # An existing file stays corrupt and is never rewritten.
+        if path().exists():
+            raise
+        store = {}
     store[app] = _keep(entry)
     _write_store(store)
 

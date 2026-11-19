@@ -11,7 +11,7 @@ import pytest
 from coco.authapi import AccessToken
 from coco.creds import save
 from coco.repl import Repl
-from coco.ws_client import WsClient, WsProtocolError
+from coco.ws_client import AuthRejected, WsClient, WsProtocolError
 
 
 def _read(lines: list[str]):
@@ -64,12 +64,12 @@ def test_repl_new_and_existing_conversation(fake_ws, fake_api, cfg_home, capsys)
 
 
 def test_repl_rejects_4401_then_retries(fake_ws, fake_api, cfg_home) -> None:
-    fake_ws.valid_tokens = {"jwtB"}
+    fake_ws.valid_tokens = {"jwtB.x.y"}
     issued = {"n": 0}
 
     def refresh(_req: dict) -> tuple[int, dict]:
         issued["n"] += 1
-        token = "jwtA" if issued["n"] == 1 else "jwtB"
+        token = "jwtA.x.y" if issued["n"] == 1 else "jwtB.x.y"
         return 200, {"token": token, "expiresIn": 900}
 
     fake_api.handlers["/api/auth/cli/refresh"] = refresh
@@ -82,7 +82,7 @@ def test_repl_rejects_4401_then_retries(fake_ws, fake_api, cfg_home) -> None:
     assert code == 0
     refreshes = [item for item in fake_api.requests if item["path"] == "/api/auth/cli/refresh"]
     assert len(refreshes) == 2
-    assert [conn["token"] for conn in fake_ws.conns] == ["jwtA", "jwtB"]
+    assert [conn["token"] for conn in fake_ws.conns] == ["jwtA.x.y", "jwtB.x.y"]
     assert not any(frame.get("type") == "chat" for frame in fake_ws.conns[0]["frames"])
     assert any(frame.get("type") == "chat" for frame in fake_ws.conns[1]["frames"])
 
@@ -212,6 +212,7 @@ def test_connect_timeout_exits_timeout(fake_ws, fake_api, cfg_home, capsys, monk
         raise TimeoutError()
 
     monkeypatch.setattr("coco.ws_client.ws_connect", timed_out)
+    monkeypatch.setattr("coco.ws_client._NoRedirectConnect", timed_out, raising=False)
     code = Repl(
         fake_ws.url,
         read_line=_read(["hello", "/quit"]),
@@ -224,3 +225,94 @@ def test_connect_timeout_exits_timeout(fake_ws, fake_api, cfg_home, capsys, monk
     assert "jwt2" not in blob
     assert "coco_cli_RT" not in blob
     assert "coco.token." not in blob
+
+
+def test_connect_rejects_redirect_without_a_second_request(monkeypatch) -> None:
+    import socket
+
+    attempts: list[tuple] = []
+    real_connect = socket.socket.connect
+
+    def spy(self, address):  # type: ignore[no-untyped-def]
+        attempts.append(address)
+        return real_connect(self, address)
+
+    monkeypatch.setattr(socket.socket, "connect", spy)
+
+    async def scenario() -> None:
+        hits = {"n": 0}
+
+        async def handle(reader, writer) -> None:
+            hits["n"] += 1
+            data = b""
+            while b"\r\n\r\n" not in data:
+                chunk = await reader.read(4096)
+                if not chunk:
+                    break
+                data += chunk
+            writer.write(
+                b"HTTP/1.1 302 Found\r\n"
+                b"Location: ws://127.0.0.1:1/\r\n"
+                b"Content-Length: 0\r\n"
+                b"\r\n"
+            )
+            await writer.drain()
+            writer.close()
+
+        server = await asyncio.start_server(handle, "127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+
+        class Access:
+            def get(self) -> str:
+                return "a.b.c"
+
+        client = WsClient(f"http://127.0.0.1:{port}", Access())
+        try:
+            with pytest.raises(WsProtocolError, match="unexpected redirect"):
+                await client.connect()
+        finally:
+            server.close()
+            await server.wait_closed()
+        assert hits["n"] == 1
+
+    asyncio.run(scenario())
+    assert ("127.0.0.1", 1) not in attempts
+
+
+def test_connect_rejects_malformed_token() -> None:
+    class Access:
+        def get(self) -> str:
+            return "bad token with spaces\n"
+
+    client = WsClient("http://127.0.0.1:9", Access())
+
+    async def connect() -> None:
+        await client.connect()
+
+    with pytest.raises(AuthRejected) as raised:
+        asyncio.run(connect())
+    blob = str(raised.value) + repr(raised.value)
+    assert "bad token" not in blob
+
+
+def test_repl_rejects_malformed_access_token(fake_ws, fake_api, cfg_home, capsys) -> None:
+    save(fake_ws.url, {"refreshToken": "coco_cli_RT"})
+    secret = "bad token with spaces\n"
+
+    class Access:
+        def get(self) -> str:
+            return secret
+
+        def invalidate(self) -> None:
+            return None
+
+    code = Repl(
+        fake_ws.url,
+        read_line=_read(["hello", "/quit"]),
+        access=Access(),
+    ).run()
+    assert code == 2
+    captured = capsys.readouterr()
+    blob = captured.out + captured.err
+    assert secret not in blob
+    assert "bad token" not in blob

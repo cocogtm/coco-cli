@@ -44,14 +44,21 @@ class _Handler(BaseHTTPRequestHandler):
         handler = api.handlers.get(self.path)
         if handler is None:
             handler = api.handlers.get(_revoke_key(self.path) or "")
+        extra: dict = {}
         if handler is None:
             status, payload = 404, {"error": "not found"}
         else:
-            status, payload = handler(item)
+            result = handler(item)
+            if len(result) == 3:
+                status, payload, extra = result
+            else:
+                status, payload = result
         data = json.dumps(payload).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(data)))
+        for key, value in extra.items():
+            self.send_header(str(key), str(value))
         self.end_headers()
         self.wfile.write(data)
 
@@ -76,7 +83,7 @@ def fake_api():
     )
     api.handlers["/api/auth/cli/refresh"] = lambda _req: (
         200,
-        {"token": "jwt2", "expiresIn": 900},
+        {"token": "jwt2.payload.sig", "expiresIn": 900},
     )
     api.handlers["/api/auth/cli/logins/{login_id}/revoke"] = lambda _req: (200, {})
     server = _Server(api)

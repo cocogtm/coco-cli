@@ -4,8 +4,15 @@ from __future__ import annotations
 
 import os
 from enum import IntEnum
+from urllib.parse import urlsplit
 
 DEFAULT_APP = "https://app.joinco.co"
+_LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+_APP_URL = "app URL must use https (http is allowed only for localhost)"
+
+
+class ConfigError(Exception):
+    """User-safe configuration failure."""
 
 
 class Exit(IntEnum):
@@ -19,7 +26,14 @@ class Exit(IntEnum):
 
 def normalize_app(value: str) -> str:
     text = value.strip().rstrip("/")
-    return text or DEFAULT_APP
+    if text == "":
+        return DEFAULT_APP
+    parsed = urlsplit(text)
+    if parsed.scheme == "https" or (
+        parsed.scheme == "http" and parsed.hostname in _LOCAL_HOSTS
+    ):
+        return text
+    raise ConfigError(_APP_URL)
 
 
 def resolve_app(flag: str | None) -> str:

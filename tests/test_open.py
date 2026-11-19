@@ -5,7 +5,7 @@ import pytest
 from coco.openpage import ALIASES, open_page, resolve
 
 
-def test_resolve_aliases_and_open_page() -> None:
+def test_resolve_aliases_and_open_page(capsys) -> None:
     assert resolve("tasks") == "/tasks"
     assert ALIASES["tasks"] == "/tasks"
     for name, path in ALIASES.items():
@@ -31,10 +31,11 @@ def test_resolve_aliases_and_open_page() -> None:
 
     def opener(url: str) -> bool:
         calls.append(url)
-        return True
+        return False
 
     app = "https://app.example"
     assert open_page(app, "//evil.com", opener=opener) == 5
     assert calls == []
     assert open_page(app, "tasks", opener=opener) == 0
     assert calls == [f"{app}/tasks"]
+    assert f"{app}/tasks" in capsys.readouterr().out

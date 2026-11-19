@@ -7,6 +7,7 @@ import json
 
 from coco import authapi, creds
 from coco.config import Exit
+from coco.output import err, out
 
 _EXPIRED = "Your CLI login expired or was revoked. Run `coco login`."
 _CLAIMS = ("email", "sub", "workspace", "workspaceId", "org_id")
@@ -23,17 +24,20 @@ def _access_token(app: str, entry: dict) -> str:
     return token
 
 
-def _fail(err, exc: Exception) -> int:
+def _fail(exc: Exception) -> int:
     if isinstance(exc, authapi.InvalidGrant):
         err(_EXPIRED)
         return Exit.AUTH
-    err(authapi.mask(str(exc)))
+    if isinstance(exc, authapi.ApiTimeout):
+        err(str(exc))
+        return Exit.TIMEOUT
+    err(str(exc))
     if isinstance(exc, authapi.AuthError):
         return Exit.AUTH
     return Exit.BACKEND
 
 
-def logout(app: str, *, out=print, err=print) -> int:
+def logout(app: str) -> int:
     entry = creds.load(app)
     if entry is None:
         out("not signed in")
@@ -43,9 +47,11 @@ def logout(app: str, *, out=print, err=print) -> int:
         try:
             token = _access_token(app, entry)
             authapi.revoke(app, str(login_id), token)
+        except authapi.ApiTimeout as exc:
+            return _fail(exc)
         except (authapi.AuthError, authapi.ApiError) as exc:
             if "not_found" not in str(exc):  # 404 not_found: already gone
-                err("server-side revoke failed: " + authapi.mask(str(exc)))
+                err("server-side revoke failed: " + str(exc))
     creds.delete(app)
     out("signed out")
     return Exit.OK
@@ -66,7 +72,7 @@ def _jwt_payload(token: str) -> dict | None:
     return data
 
 
-def whoami(app: str, *, out=print, err=print) -> int:
+def whoami(app: str) -> int:
     entry = creds.load(app)
     if entry is None:
         err("not signed in")
@@ -74,7 +80,7 @@ def whoami(app: str, *, out=print, err=print) -> int:
     try:
         token = _access_token(app, entry)
     except (authapi.AuthError, authapi.ApiError) as exc:
-        return _fail(err, exc)
+        return _fail(exc)
     payload = _jwt_payload(token)
     if payload is None:
         err("malformed token")

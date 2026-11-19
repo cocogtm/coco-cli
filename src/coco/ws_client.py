@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 
 from websockets.asyncio.client import connect as ws_connect
 from websockets.exceptions import ConnectionClosed, InvalidHandshake, InvalidStatus
@@ -33,6 +34,14 @@ class WsTimeout(WsError):
 
 class WsProtocolError(WsError):
     pass
+
+
+class _NoRedirectConnect(ws_connect):
+    def process_redirect(self, exc):
+        return exc
+
+
+_ACCESS_TOKEN = re.compile(r"[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*")
 
 
 def build_ws_url(app: str) -> str:
@@ -76,7 +85,6 @@ class WsClient:
         self.access = access
         self.session_token: str | None = None
         self.last_seq = 0
-        self.conversation_id: str | None = None
         self._ws = None
 
     @property
@@ -90,9 +98,11 @@ class WsClient:
         self, resume: tuple[str, int] | None = None, new_chat: bool = False
     ) -> None:
         token = self.access.get()
+        if not isinstance(token, str) or _ACCESS_TOKEN.fullmatch(token) is None:
+            raise AuthRejected()
         url = build_ws_url(self.app)
         try:
-            self._ws = await ws_connect(
+            self._ws = await _NoRedirectConnect(
                 url,
                 subprotocols=[f"coco.token.{token}", "coco.v1"],
                 open_timeout=15,
@@ -100,7 +110,10 @@ class WsClient:
             )
         except InvalidStatus as exc:
             self._ws = None
-            if exc.response.status_code == 401:
+            status = exc.response.status_code
+            if 300 <= status < 400:
+                raise WsProtocolError("unexpected redirect") from None
+            if status == 401:
                 raise AuthRejected() from None
             raise WsError("connection failed") from None
         except TimeoutError:
@@ -187,10 +200,6 @@ class WsClient:
         seq = frame.get("seq")
         if type(seq) is int:
             self.last_seq = seq
-        if kind == "complete":
-            conversation_id = frame.get("conversationId")
-            if isinstance(conversation_id, str):
-                self.conversation_id = conversation_id
 
     def _raise_closed(self, exc: ConnectionClosed) -> None:
         if exc.rcvd is not None and exc.rcvd.code == 4401:

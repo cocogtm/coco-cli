@@ -12,31 +12,6 @@ _AUTHORIZATION = re.compile(r"(?i)(Authorization:\s*)[^\n]*")
 _SESSION_JSON = re.compile(r'("session_token"\s*:\s*")[^"]*"')
 _SESSION_EQ = re.compile(r"(session_token=)\S+")
 
-_SECRET_PARTS = (
-    "authorization",
-    "access_token",
-    "api_key",
-    "id_token",
-    "jwt",
-    "password",
-    "refresh_token",
-    "secret",
-    "session_token",
-    "token",
-)
-_COUNTERS = frozenset(
-    {
-        "input_tokens",
-        "output_tokens",
-        "total_tokens",
-        "prompt_tokens",
-        "completion_tokens",
-        "cache_creation_input_tokens",
-        "cache_read_input_tokens",
-        "max_tokens",
-    }
-)
-
 
 def redact_text(text: str) -> str:
     redacted = _COCO_TOKEN.sub("***", text)
@@ -45,29 +20,6 @@ def redact_text(text: str) -> str:
     redacted = _AUTHORIZATION.sub(r"\1***", redacted)
     redacted = _SESSION_JSON.sub(r'\1***"', redacted)
     return _SESSION_EQ.sub(r"\1***", redacted)
-
-
-def redact_secrets(value):
-    if isinstance(value, dict):
-        redacted = {}
-        for key, item in value.items():
-            if isinstance(key, str) and _secret_key(key) and not _keep_counter(key, item):
-                redacted[key] = "***"
-            else:
-                redacted[key] = redact_secrets(item)
-        return redacted
-    if isinstance(value, list):
-        return [redact_secrets(item) for item in value]
-    return value
-
-
-def _secret_key(key: str) -> bool:
-    folded = key.casefold()
-    return any(part in folded for part in _SECRET_PARTS)
-
-
-def _keep_counter(key: str, item: object) -> bool:
-    return key.casefold() in _COUNTERS and type(item) is int
 
 
 def out(text: str, end: str = "\n") -> None:

@@ -6,7 +6,8 @@ import argparse
 import sys
 
 from coco import commands, login, openpage
-from coco.config import resolve_app
+from coco.config import ConfigError, Exit, resolve_app
+from coco.output import err
 from coco.repl import Repl
 
 
@@ -31,16 +32,20 @@ def main(argv: list[str] | None = None) -> int:
     open_parser.add_argument("--app", default=argparse.SUPPRESS)
 
     args = parser.parse_args(argv)
-    app = resolve_app(getattr(args, "app", None))
-    if args.cmd == "login":
-        return login.login(app, no_browser=args.no_browser)
-    if args.cmd == "logout":
-        return commands.logout(app)
-    if args.cmd == "whoami":
-        return commands.whoami(app)
-    if args.cmd == "open":
-        return openpage.open_page(app, args.page)
-    return Repl(app, conversation=args.conversation).run()
+    try:
+        app = resolve_app(getattr(args, "app", None))
+        if args.cmd == "login":
+            return login.login(app, no_browser=args.no_browser)
+        if args.cmd == "logout":
+            return commands.logout(app)
+        if args.cmd == "whoami":
+            return commands.whoami(app)
+        if args.cmd == "open":
+            return openpage.open_page(app, args.page)
+        return Repl(app, conversation=args.conversation).run()
+    except ConfigError as exc:
+        err(str(exc))
+        return Exit.CONFIG
 
 
 if __name__ == "__main__":

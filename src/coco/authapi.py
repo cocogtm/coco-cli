@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import http.client
 import json
 import re
 import time
@@ -28,12 +29,12 @@ class ApiTimeout(ApiError):
     pass
 
 
-_SECRET = re.compile(r"coco_cli_[A-Za-z0-9_-]+")
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *a, **k):
+        return None
 
 
-def mask(text: str) -> str:
-    return _SECRET.sub("coco_cli_***", text)
-
+_OPENER = urllib.request.build_opener(_NoRedirect)
 
 _CODE = re.compile(r"[a-z][a-z0-9_]{0,63}")
 
@@ -73,9 +74,12 @@ def _post_json(
         headers["Authorization"] = f"Bearer {bearer}"
     request = urllib.request.Request(url, data=data, headers=headers, method=method)
     try:
-        with urllib.request.urlopen(request, timeout=10) as response:
+        with _OPENER.open(request, timeout=10) as response:
             raw = response.read()
     except urllib.error.HTTPError as err:
+        if 300 <= err.code < 400:
+            err.close()
+            raise ApiError("unexpected redirect") from None
         code = _error_code(err)
         err.close()
         if code == "invalid_grant" and err.code in (400, 401):
@@ -83,10 +87,10 @@ def _post_json(
         if err.code in (401, 403):
             raise AuthError(err.code) from None
         raise ApiError(f"HTTP {err.code}" + (f" {code}" if code else "")) from None
-    except urllib.error.URLError:
-        raise ApiError("request failed") from None
     except TimeoutError:
         raise ApiTimeout("request timed out") from None
+    except (OSError, http.client.HTTPException):
+        raise ApiError("request failed") from None
     if not raw.strip():
         return {}
     try:
@@ -152,13 +156,3 @@ class AccessToken:
         if self._token is None:
             raise ApiError("invalid response")
         return self._token
-
-    def request(self, method: str, path: str, body: dict | None = None) -> dict:
-        url = _join(self.app, path)
-        try:
-            return _post_json(url, body, self.get(), method=method)
-        except AuthError as err:
-            if err.status != 401 or isinstance(err, InvalidGrant):
-                raise
-            self._pull()
-            return _post_json(url, body, self._token, method=method)
