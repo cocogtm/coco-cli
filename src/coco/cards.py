@@ -11,7 +11,12 @@ import json
 from dataclasses import dataclass, field
 
 from coco.output import out, redact_approval
-from coco.ws_client import approval_response_frame
+from coco.ws_client import (
+    approval_response_frame,
+    choice_response_frame,
+    strategy_pick_frame,
+    text_response_frame,
+)
 
 LINK_FIRST = frozenset(
     {"belief_review", "meta_review", "multi_select_card", "composite_card", "scrape_confirm"}
@@ -261,7 +266,170 @@ def display(kind: str, frame: dict, st: Turn) -> bool:
     return True
 
 
+CUSTOM = "__custom__"
+
+
+def _nonempty(ask, prompt: str) -> str:
+    while True:
+        answer = _read(ask, prompt)
+        if answer:
+            return answer
+
+
+def _number(ask, prompt: str, low: int, high: int) -> int:
+    while True:
+        answer = _read(ask, prompt)
+        if answer.isdigit() and low <= int(answer) <= high:
+            return int(answer)
+
+
+def _ids(*values: object) -> bool:
+    return all(isinstance(v, str) and v for v in values)
+
+
+def choice_card(frame: dict, ask, st: Turn) -> list[dict] | None:
+    card, question = frame.get("cardId"), frame.get("question")
+    if not isinstance(question, dict) or not _ids(card, question.get("id")):
+        return None
+    if card in st.answered:
+        return []
+    meta = (question.get("responseShape") or {}).get("metadata") or {}
+    visible = meta.get("visibleChoiceIds")
+    choices = [
+        c
+        for c in question.get("choices") or []
+        if isinstance(c, dict) and _ids(c.get("id")) and (not visible or c["id"] in visible)
+    ]
+    out(_s(question.get("ask")))
+    for number, choice in enumerate(choices, 1):
+        sub = f" - {choice['sub']}" if _s(choice.get("sub")) else ""
+        out(f"  {number}) {_s(choice.get('label'))}{sub}")
+    custom = bool(meta.get("allowCustomAnswer"))
+    if custom:
+        out("  0) other (type your answer)")
+    pick = _number(ask, "choice: ", 0 if custom else 1, len(choices))
+    st.answered.add(card)
+    if pick == 0:
+        text = _nonempty(ask, "your answer: ")
+        return [choice_response_frame(card, question["id"], CUSTOM, custom=text)]
+    chosen = choices[pick - 1]["id"]
+    label = _s(meta.get("detailPrompt")) or "details"
+    detail = None
+    if chosen in (meta.get("detail_required_for") or []):
+        detail = _nonempty(ask, f"{label} (required): ")
+    elif chosen in (meta.get("optional_detail_for") or []) or meta.get("allowDetailText"):
+        detail = _read(ask, f"{label} (optional): ")
+    return [choice_response_frame(card, question["id"], chosen, detail=detail)]
+
+
+def text_question(frame: dict, ask, st: Turn) -> list[dict] | None:
+    card, question = frame.get("cardId"), frame.get("question")
+    if not isinstance(question, dict) or not _ids(card, question.get("id")):
+        return None
+    if card in st.answered:
+        return []
+    out(_s(question.get("ask")))
+    if _s(question.get("placeholder")):
+        out(f"({question['placeholder']})")
+    while True:
+        if question.get("multiline"):
+            rows: list[str] = []
+            while (row := _read(ask, "... (a lone . ends): ")) != ".":
+                rows.append(row)
+            answer = "\n".join(rows).strip()
+        else:
+            answer = _read(ask, "answer: ")
+        if answer:
+            break
+    st.answered.add(card)
+    return [text_response_frame(card, question["id"], answer)]
+
+
+def strategy_options(frame: dict, ask, st: Turn) -> list[dict] | None:
+    card = frame.get("cardId")
+    options = [o for o in frame.get("options") or [] if isinstance(o, dict) and _ids(o.get("id"))]
+    if not _ids(card) or not options:
+        return None
+    if card in st.answered:
+        return []
+    out(_s(frame.get("prompt")))
+    for number, option in enumerate(options, 1):
+        out(f"  {number}) {_s(option.get('name'))} - {_s(option.get('tagline'))}")
+        if _s(option.get("description")):
+            out(f"     {option['description']}")
+        for row in option.get("shape") or []:
+            if isinstance(row, dict):
+                out(f"     {_s(row.get('label'))}: {_s(row.get('value'))}")
+        if _s(option.get("tradeoff")):
+            out(f"     tradeoff: {option['tradeoff']}")
+        if option.get("recommended"):
+            out(f"     (recommended: {_s(option.get('whyRecommended'))})")
+    out("  0) something else")
+    pick = _number(ask, "pick: ", 0, len(options))
+    st.answered.add(card)
+    if pick == 0:
+        return [strategy_pick_frame(card, CUSTOM, custom=_nonempty(ask, "your answer: "))]
+    return [strategy_pick_frame(card, options[pick - 1]["id"])]
+
+
+def save_strategy(frame: dict, ask, st: Turn) -> list[dict] | None:
+    card = frame.get("cardId")
+    if not _ids(card):
+        return None
+    if card in st.answered:
+        return []
+    out(f'Save "{_s(frame.get("strategyTitle"))}" as a strategy and run it on your schedule?')
+    choice, _ = _decide(ask, "[s]ave / [o]nce: ", {"s": "s", "save": "s", "o": "o", "once": "o"})
+    st.answered.add(card)
+    if choice == "s":
+        return [strategy_pick_frame(card, "save", save=True)]
+    return [strategy_pick_frame(card, "skip", save=False)]
+
+
+def _item(value: object) -> str:
+    if isinstance(value, str):
+        return value
+    if isinstance(value, dict):
+        for key in ("name", "title", "label", "description", "id"):
+            if _s(value.get(key)):
+                return value[key]
+    return _clip(json.dumps(value, default=str), 200)
+
+
+def strategy_draft(frame: dict, ask, st: Turn) -> list[dict] | None:
+    tid, sid, draft = frame.get("taskId"), frame.get("strategyId"), frame.get("draft")
+    version = frame.get("version")
+    if not _ids(tid, sid) or not isinstance(draft, dict) or type(version) is not int:
+        return None
+    if tid in st.answered or version < st.versions.get(sid, version):
+        return []
+    st.versions[sid] = version
+    out(f"STRATEGY  {_s(draft.get('title'))}  ({_s(draft.get('type'))}, v{version})")
+    for key in ("objective", "target_segment", "monitoring_cadence"):
+        if draft.get(key):
+            out(f"{key}: {_item(draft[key])}")
+    if draft.get("estimated_cost"):
+        out(f"estimated_cost: {_item(draft['estimated_cost'])}")
+    for key in ("execution_steps", "approval_gates", "risks", "required_integrations"):
+        items = draft.get(key)
+        if isinstance(items, list) and items:
+            out(f"{key}:")
+            for item in items:
+                out(f"  - {_clip(_item(item), 200)}")
+    modes = {"r": "run_now", "m": "monitor", "l": "not_now", "n": "n"}
+    choice, note = _decide(ask, "[r]un now / [m]onitor / [l]ater / [n]o (+note): ", modes)
+    st.answered.add(tid)
+    if choice == "n":
+        return [approval_response_frame(tid, False, note or None, True)]
+    return [approval_response_frame(tid, True, activation_mode=choice)]
+
+
 HANDLERS = {
     "approval_needed": approval_needed,
     "approval_batch_ready": approval_batch_ready,
+    "choice_card": choice_card,
+    "text_question": text_question,
+    "strategy_options": strategy_options,
+    "save_strategy": save_strategy,
+    "strategy_draft": strategy_draft,
 }

@@ -1,0 +1,185 @@
+"""Choice, text, strategy cards and link-first frames."""
+
+from __future__ import annotations
+
+
+def _replies(frames: list[dict]) -> list[dict]:
+    return [f for f in frames if f["type"] not in ("chat", "cancel")]
+
+
+def _choice(**meta) -> dict:
+    return {
+        "type": "choice_card",
+        "cardId": "K1",
+        "question": {
+            "id": "Q1",
+            "ask": "Pick one",
+            "choices": [
+                {"id": "a", "label": "Alpha", "sub": "first"},
+                {"id": "b", "label": "Beta"},
+            ],
+            "responseShape": {"metadata": meta},
+        },
+    }
+
+
+def test_choice_plain(drive, capsys) -> None:
+    _c, frames, _p, _s = drive([_choice()], ["2"])
+    assert _replies(frames) == [
+        {"type": "choice_response", "cardId": "K1", "questionId": "Q1", "choiceId": "b"}
+    ]
+    assert "1) Alpha" in capsys.readouterr().out
+
+
+def test_choice_custom_requires_text(drive) -> None:
+    _c, frames, _p, _s = drive([_choice(allowCustomAnswer=True)], ["0", "", "mine"])
+    assert _replies(frames)[0] == {
+        "type": "choice_response",
+        "cardId": "K1",
+        "questionId": "Q1",
+        "choiceId": "__custom__",
+        "customAnswer": "mine",
+    }
+
+
+def test_choice_invalid_number_reprompts(drive) -> None:
+    _c, frames, _p, _s = drive([_choice()], ["0", "9", "x", "1"])
+    assert [f["choiceId"] for f in _replies(frames)] == ["a"]
+
+
+def test_choice_detail_required_and_optional(drive) -> None:
+    _c, frames, _p, _s = drive([_choice(detail_required_for=["a"])], ["1", "", "why"])
+    assert _replies(frames)[0]["detailText"] == "why"
+    _c, frames, _p, _s = drive([_choice(optional_detail_for=["b"])], ["2", ""])
+    assert "detailText" not in _replies(frames)[0]
+
+
+def test_choice_visible_ids_filter(drive, capsys) -> None:
+    _c, frames, _p, _s = drive([_choice(visibleChoiceIds=["b"])], ["1"])
+    assert _replies(frames)[0]["choiceId"] == "b"
+    assert "Alpha" not in capsys.readouterr().out
+
+
+def test_text_question_single_and_multiline(drive) -> None:
+    card = {"type": "text_question", "cardId": "K2", "question": {"id": "Q2", "ask": "Why?"}}
+    _c, frames, _p, _s = drive([card], ["", "  because  "])
+    assert _replies(frames) == [
+        {"type": "text_response", "cardId": "K2", "questionId": "Q2", "answer": "because"}
+    ]
+    card["question"]["multiline"] = True
+    _c, frames, _p, _s = drive([card], ["line one", "line two", "."])
+    assert _replies(frames)[0]["answer"] == "line one\nline two"
+
+
+def _options() -> dict:
+    return {
+        "type": "strategy_options",
+        "cardId": "S1",
+        "prompt": "Which way?",
+        "options": [
+            {
+                "id": "o1",
+                "name": "Fast",
+                "tagline": "quick",
+                "description": "d1",
+                "shape": [{"label": "Cost", "value": "low"}],
+                "recommended": True,
+                "whyRecommended": "cheap",
+            },
+            {"id": "o2", "name": "Slow", "tagline": "t", "description": "d2", "shape": []},
+        ],
+    }
+
+
+def test_strategy_pick_and_custom(drive, capsys) -> None:
+    _c, frames, _p, _s = drive([_options()], ["2"])
+    assert _replies(frames) == [{"type": "strategy_pick", "cardId": "S1", "optionId": "o2"}]
+    assert "cheap" in capsys.readouterr().out
+    _c, frames, _p, _s = drive([_options()], ["0", "my own"])
+    assert _replies(frames) == [
+        {
+            "type": "strategy_pick",
+            "cardId": "S1",
+            "optionId": "__custom__",
+            "customAnswer": "my own",
+        }
+    ]
+
+
+def test_save_strategy(drive) -> None:
+    card = {"type": "save_strategy", "cardId": "S2", "strategyTitle": "Weekly"}
+    _c, frames, _p, _s = drive([card], ["", "s"])
+    assert _replies(frames) == [
+        {"type": "strategy_pick", "cardId": "S2", "optionId": "save", "save": True}
+    ]
+    _c, frames, _p, _s = drive([card], ["o"])
+    assert _replies(frames) == [
+        {"type": "strategy_pick", "cardId": "S2", "optionId": "skip", "save": False}
+    ]
+
+
+def _draft(version=1, task="D1") -> dict:
+    return {
+        "type": "strategy_draft",
+        "taskId": task,
+        "strategyId": "ST",
+        "version": version,
+        "draft": {
+            "title": "Outbound",
+            "type": "lead_outbound",
+            "objective": "get meetings",
+            "target_segment": "SaaS",
+            "execution_steps": [{"title": "find leads"}],
+            "approval_gates": ["send"],
+            "risks": ["spam"],
+            "required_integrations": [{"name": "hubspot"}],
+        },
+    }
+
+
+def test_strategy_draft_modes(drive, capsys) -> None:
+    for answer, mode in (("r", "run_now"), ("m", "monitor"), ("l", "not_now")):
+        _c, frames, _p, _s = drive([_draft()], [answer])
+        assert _replies(frames) == [
+            {"type": "approval_response", "taskId": "D1", "approved": True, "activationMode": mode}
+        ]
+    assert "Outbound" in capsys.readouterr().out
+
+
+def test_strategy_draft_reject(drive) -> None:
+    _c, frames, _p, _s = drive([_draft()], ["n nope"])
+    assert _replies(frames) == [
+        {
+            "type": "approval_response",
+            "taskId": "D1",
+            "approved": False,
+            "responseText": "nope",
+            "cancelAfterResponse": True,
+        }
+    ]
+
+
+def test_strategy_draft_older_version_not_answered(drive) -> None:
+    _c, frames, _p, _s = drive([_draft(2, "D2"), _draft(1, "D1")], ["r"])
+    assert [f["taskId"] for f in _replies(frames)] == ["D2"]
+
+
+def test_link_first_prints_link_and_sends_nothing(drive, capsys) -> None:
+    cards = [
+        {"type": "belief_review", "conversationId": "C1 x"},
+        {"type": "foo_card"},
+        {"type": "multi_select_card"},
+    ]
+    _c, frames, prompts, states = drive(cards, [], replies=0)
+    assert _replies(frames) == []
+    shown = capsys.readouterr().out
+    assert "open in web to answer: " in shown
+    assert "/coco?session=C1%20x" in shown
+    assert "blocked" not in states
+    assert prompts == ["> ", "> "]
+
+
+def test_malformed_interactive_card_falls_back_to_link(drive, capsys) -> None:
+    _c, frames, _p, _s = drive([{"type": "choice_card", "conversationId": "C1"}], [], replies=0)
+    assert _replies(frames) == []
+    assert "/coco?session=C1" in capsys.readouterr().out
