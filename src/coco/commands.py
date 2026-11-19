@@ -78,7 +78,10 @@ def whoami(app: str) -> int:
     try:
         token = _access_token(app, entry)
     except (authapi.AuthError, authapi.ApiError) as exc:
-        return _fail(exc)
+        code = _fail(exc)
+        if isinstance(exc, authapi.InvalidGrant):
+            creds.delete(app, only_if_refresh=entry.get("refreshToken"))
+        return code
     payload = _jwt_payload(token)
     if payload is None:
         err("malformed token")

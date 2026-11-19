@@ -28,9 +28,13 @@ def normalize_app(value: str) -> str:
     text = value.strip().rstrip("/")
     if text == "":
         return DEFAULT_APP
-    parsed = urlsplit(text)
+    try:
+        parsed = urlsplit(text)
+        host = parsed.hostname
+    except ValueError:
+        raise ConfigError(_APP_URL) from None
     if parsed.scheme == "https" or (
-        parsed.scheme == "http" and parsed.hostname in _LOCAL_HOSTS
+        parsed.scheme == "http" and host in _LOCAL_HOSTS
     ):
         return text
     raise ConfigError(_APP_URL)

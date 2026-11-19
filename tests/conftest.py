@@ -114,7 +114,12 @@ class _FakeWs:
         self.valid_tokens = None
         self.on_chat = None
         self.on_resume = None
+        self.on_cancel = None
+        self.on_session = None  # replaces the `session` reply to session_ready
         self.expire_resume = False
+        self.close_code = 4401
+        self.close_reason = ""  # a legacy server closes 4401 with no reason
+        self.fail_connects = 0
 
 
 @pytest.fixture
@@ -167,8 +172,9 @@ def fake_ws():
         record = {"subprotocols": items, "frames": [], "token": token}
         api.conns.append(record)
         allowed = api.valid_tokens
-        if allowed is not None and token not in allowed:
-            await ws.close(4401)
+        if api.fail_connects > 0 or (allowed is not None and token not in allowed):
+            api.fail_connects = max(0, api.fail_connects - 1)
+            await ws.close(api.close_code, api.close_reason)
             return
         try:
             async for raw in ws:
@@ -182,6 +188,9 @@ def fake_ws():
                     continue
                 record["frames"].append(frame)
                 if frame.get("type") == "session_ready":
+                    if api.on_session is not None:
+                        await api.on_session(ws, frame)
+                        continue
                     # the real backend sends `token` here
                     await ws.send(json.dumps({"type": "session", "token": "S1"}))
                     continue
@@ -191,6 +200,11 @@ def fake_ws():
                             json.dumps({"type": "error", "message": "session expired"})
                         )
                     hook = api.on_resume
+                    if hook is not None:
+                        await hook(ws, frame)
+                    continue
+                if frame.get("type") == "cancel":
+                    hook = api.on_cancel
                     if hook is not None:
                         await hook(ws, frame)
                     continue
@@ -239,12 +253,12 @@ def fake_ws():
         finally:
             loop.close()
 
-    def close_all() -> None:
+    def close_all(code: int = 1000, reason: str = "") -> None:
         async def _close() -> None:
             for ws in list(live):
                 ws.close_timeout = 0.2
                 try:
-                    await ws.close(1000)
+                    await ws.close(code, reason)
                 except Exception:  # noqa: BLE001, S112
                     continue
 

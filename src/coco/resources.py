@@ -8,7 +8,7 @@ import unicodedata
 import urllib.parse
 
 from coco import creds
-from coco.authapi import AccessToken, ApiError, ApiTimeout, AuthError
+from coco.authapi import AccessToken, ApiError, ApiTimeout, AuthError, InvalidGrant
 from coco.config import Exit
 from coco.output import err, out, redact_obj, redact_text
 
@@ -40,8 +40,10 @@ def run(app: str, args, *, access=None) -> int:
             return stopped
     try:
         payload = _mutate(access, args) if writing else _get(access, args)
-    except AuthError:
-        err(_EXPIRED)
+    except AuthError as exc:
+        err(_EXPIRED)  # first: a store that cannot be rewritten must not hide the way out
+        if isinstance(exc, InvalidGrant):  # refresh token dead: drop it, never a newer login
+            creds.delete(app, only_if_refresh=access.refresh_token)
         return Exit.AUTH
     except ApiTimeout as exc:
         err(str(exc))

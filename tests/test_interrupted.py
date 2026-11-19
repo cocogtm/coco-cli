@@ -1,0 +1,698 @@
+"""A turn cut off by a close is reported, never awaited: the server drops it with the socket."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import signal
+import sys
+import threading
+import time
+from types import SimpleNamespace
+
+import pytest
+from websockets.frames import Close
+
+from coco import creds
+from coco import repl as repl_mod
+from coco.authapi import AccessToken
+from coco.config import Exit
+from coco.creds import load, save
+from coco.repl import Repl
+from coco.ws_client import LoginRevoked, TokenExpired, WsClient
+
+_INTERRUPTED = "request interrupted; resend"
+_PARTLY = "request interrupted; it may have partly run - check before resending"
+
+
+@pytest.fixture(autouse=True)
+def _fast_backoff(monkeypatch):
+    monkeypatch.setattr(repl_mod, "_BACKOFF", (0, 0, 0))
+
+
+async def _until(check, timeout: float = 5) -> None:
+    """Setup poll that fails fast instead of hanging the suite."""
+    async with asyncio.timeout(timeout):
+        while not check():
+            await asyncio.sleep(0.01)
+
+
+def _repl(fake_ws, fake_api) -> Repl:
+    return Repl(
+        fake_ws.url,
+        read_line=lambda _p: "",
+        access=AccessToken(fake_api.url, "coco_cli_RT"),
+    )
+
+
+def _turn_once(repl: Repl, text: str = "hello"):
+    async def go():
+        try:
+            return await asyncio.wait_for(repl._turn(text), 5)
+        finally:
+            await repl._drop()
+
+    return asyncio.run(go())
+
+
+def _drop_after(first: dict, code: int, reason: str):
+    async def on_chat(ws, _frame: dict) -> None:
+        await ws.send(json.dumps({**first, "seq": 1}))
+        await ws.close(code, reason)
+
+    return on_chat
+
+
+@pytest.mark.parametrize(("code", "reason"), [(4401, "Token expired"), (1011, "auth check unavailable"), (1012, "")])
+def test_mid_turn_close_returns_without_waiting_for_a_resumed_turn(
+    fake_ws, fake_api, cfg_home, capsys, code, reason
+) -> None:
+    """The server cancelled the turn: report it, reconnect fresh, never resume or hang."""
+    fake_ws.on_chat = _drop_after({"type": "token", "content": "hi "}, code, reason)
+    save(fake_ws.url, {"refreshToken": "coco_cli_RT"})
+    assert _turn_once(_repl(fake_ws, fake_api)) is None
+    err = capsys.readouterr().err
+    assert _INTERRUPTED in err
+    assert "partly run" not in err
+    assert [f["type"] for c in fake_ws.conns[1:] for f in c["frames"]] == ["session_ready"]
+
+
+@pytest.mark.parametrize(
+    "kind", ["tool_start", "tool_progress", "tool_result", "autonomous_action", "artifact_ready"]
+)
+def test_side_effect_frame_changes_the_interrupted_message(
+    fake_ws, fake_api, cfg_home, capsys, kind
+) -> None:
+    fake_ws.on_chat = _drop_after({"type": kind}, 4401, "Token expired")
+    save(fake_ws.url, {"refreshToken": "coco_cli_RT"})
+    assert _turn_once(_repl(fake_ws, fake_api)) is None
+    assert _PARTLY in capsys.readouterr().err
+
+
+def test_completed_turn_prints_no_interrupted_notice(fake_ws, fake_api, cfg_home, capsys) -> None:
+    save(fake_ws.url, {"refreshToken": "coco_cli_RT"})
+    assert _turn_once(_repl(fake_ws, fake_api)) is None
+    captured = capsys.readouterr()
+    assert "hi there" in captured.out
+    assert "interrupted" not in captured.err
+
+
+def test_next_turn_after_interruption_gets_its_own_answer_only(
+    fake_ws, fake_api, cfg_home, capsys
+) -> None:
+    state = {"n": 0}
+
+    async def on_chat(ws, _frame: dict) -> None:
+        state["n"] += 1
+        if state["n"] == 1:
+            await ws.send(json.dumps({"type": "token", "content": "hi ", "seq": 1}))
+            await ws.close(1012)
+            return
+        await ws.send(json.dumps({"type": "complete", "conversationId": "C1", "message": "second answer", "seq": 5}))
+
+    async def replay(ws, _frame: dict) -> None:
+        await ws.send(json.dumps({"type": "token", "content": "STALE", "seq": 2}))
+        await ws.send(json.dumps({"type": "complete", "conversationId": "C1", "message": "STALE", "seq": 3}))
+
+    fake_ws.on_chat = on_chat
+    fake_ws.on_resume = replay
+    save(fake_ws.url, {"refreshToken": "coco_cli_RT"})
+    lines = iter(["hello", "again", "/quit"])
+    code = Repl(
+        fake_ws.url,
+        read_line=lambda _p: next(lines),
+        access=AccessToken(fake_api.url, "coco_cli_RT"),
+    ).run()
+    assert code == 0
+    captured = capsys.readouterr()
+    assert "second answer" in captured.out
+    assert "STALE" not in captured.out
+    assert state["n"] == 2
+
+
+def _cancelled_turn(fake_ws, fake_api, on_cancel):
+    async def on_chat(ws, _frame: dict) -> None:
+        await ws.send(json.dumps({"type": "token", "content": "hi ", "seq": 1}))
+
+    fake_ws.on_chat = on_chat
+    fake_ws.on_cancel = on_cancel
+    repl = _repl(fake_ws, fake_api)
+
+    async def go():
+        task = asyncio.ensure_future(repl._turn("hello"))
+        await asyncio.sleep(0.6)
+        task.cancel()
+        try:
+            return await asyncio.wait_for(task, 5)
+        finally:
+            await repl._drop()
+
+    return repl, asyncio.run(go())
+
+
+def test_ctrl_c_cancel_with_expiry_refreshes_and_reconnects_fresh(
+    fake_ws, fake_api, cfg_home, capsys
+) -> None:
+    async def on_cancel(ws, _frame: dict) -> None:
+        await ws.close(4401, "Token expired")
+
+    save(fake_ws.url, {"refreshToken": "coco_cli_RT"})
+    repl, status = _cancelled_turn(fake_ws, fake_api, on_cancel)
+    assert status is None
+    assert repl._expiries == 1
+    assert len([r for r in fake_api.requests if r["path"] == "/api/auth/cli/refresh"]) == 2
+    assert [c["frames"] for c in fake_ws.conns[1:]] == [[{"type": "session_ready"}]]
+    assert _INTERRUPTED in capsys.readouterr().err
+
+
+def test_ctrl_c_cancel_with_1011_backs_off_and_reconnects_fresh(
+    fake_ws, fake_api, cfg_home, capsys
+) -> None:
+    async def on_cancel(ws, _frame: dict) -> None:
+        await ws.close(1011, "auth check unavailable")
+
+    save(fake_ws.url, {"refreshToken": "coco_cli_RT"})
+    repl, status = _cancelled_turn(fake_ws, fake_api, on_cancel)
+    assert status is None
+    assert repl._unavailable == 1
+    assert [c["frames"] for c in fake_ws.conns[1:]] == [[{"type": "session_ready"}]]
+
+
+def test_close_reason_is_read_while_the_socket_is_still_closing() -> None:
+    ws = SimpleNamespace(
+        state=SimpleNamespace(name="CLOSING"),
+        close_code=None,
+        close_reason=None,
+        protocol=SimpleNamespace(close_rcvd=Close(4401, "CLI login revoked")),
+    )
+    client = WsClient("http://x", None)
+    client._ws = ws
+    assert isinstance(client.close_error(), LoginRevoked)
+    ws.protocol.close_rcvd = Close(4401, "Token expired")
+    assert isinstance(client.close_error(), LoginRevoked)  # the first close is the record
+    other = WsClient("http://x", None)
+    other._ws = ws
+    assert isinstance(other.close_error(), TokenExpired)
+
+
+def test_delete_is_compare_and_delete(cfg_home) -> None:
+    save("http://app", {"refreshToken": "coco_cli_NEW"})
+    assert creds.delete("http://app", only_if_refresh="coco_cli_OLD") is False
+    assert load("http://app")["refreshToken"] == "coco_cli_NEW"
+    assert creds.delete("http://app", only_if_refresh="coco_cli_NEW") is True
+    assert load("http://app") is None
+
+
+def test_revoked_never_deletes_a_login_saved_after_the_check(
+    fake_ws, fake_api, cfg_home, monkeypatch
+) -> None:
+    """A stale load() that still shows our token must not make us delete the newer login."""
+
+    async def on_chat(ws, _frame: dict) -> None:
+        await ws.close(4401, "CLI login revoked")
+
+    fake_ws.on_chat = on_chat
+    save(fake_ws.url, {"refreshToken": "coco_cli_NEW"})
+    monkeypatch.setattr(creds, "load", lambda _app: {"refreshToken": "coco_cli_RT"})
+    lines = iter(["hello"])
+    code = Repl(
+        fake_ws.url,
+        read_line=lambda _p: next(lines),
+        access=AccessToken(fake_api.url, "coco_cli_RT"),
+    ).run()
+    assert code != 0
+    assert load(fake_ws.url)["refreshToken"] == "coco_cli_NEW"
+
+
+def test_send_that_raises_after_writing_is_never_resent(
+    fake_ws, fake_api, cfg_home, capsys, monkeypatch
+) -> None:
+    from coco.ws_client import WsClient, WsClosed
+
+    real_send = WsClient.send
+
+    async def write_then_fail(self, frame: dict) -> None:
+        await real_send(self, frame)
+        if frame.get("type") == "chat":
+            raise WsClosed("connection closed")
+
+    monkeypatch.setattr(WsClient, "send", write_then_fail)
+    save(fake_ws.url, {"refreshToken": "coco_cli_RT"})
+    assert _turn_once(_repl(fake_ws, fake_api)) is None
+    assert len([f for c in fake_ws.conns for f in c["frames"] if f.get("type") == "chat"]) == 1
+    assert _INTERRUPTED in capsys.readouterr().err
+
+
+def test_close_landing_before_cancel_still_prints_the_hint(
+    fake_ws, fake_api, cfg_home, capsys
+) -> None:
+    fake_ws.on_chat = _drop_after({"type": "tool_start"}, 1012, "")
+    save(fake_ws.url, {"refreshToken": "coco_cli_RT"})
+    repl = _repl(fake_ws, fake_api)
+
+    async def go():
+        try:
+            await repl._open()
+            await repl._client.send({"type": "chat", "message": "hi"})
+            repl._side_effect = True
+            await _until(lambda: repl._client.closed)
+            return await asyncio.wait_for(repl._on_cancel(), 5)
+        finally:
+            await repl._drop()
+
+    assert asyncio.run(go()) is None
+    assert _PARTLY in capsys.readouterr().err
+    assert [f["type"] for f in fake_ws.conns[1]["frames"]] == ["session_ready"]
+
+
+def test_ctrl_c_while_reconnecting_after_a_drop_exits_nonzero(
+    fake_ws, fake_api, cfg_home
+) -> None:
+    fake_ws.on_chat = _drop_after({"type": "token", "content": "hi "}, 1012, "")
+    save(fake_ws.url, {"refreshToken": "coco_cli_RT"})
+    repl = _repl(fake_ws, fake_api)
+    real_open = repl._open
+    calls = {"n": 0}
+
+    async def open_then_interrupt():
+        calls["n"] += 1
+        if calls["n"] > 1:
+            raise asyncio.CancelledError
+        return await real_open()
+
+    repl._open = open_then_interrupt
+    assert _turn_once(repl) == repl_mod._SIGINT
+
+
+@pytest.mark.parametrize("tty", [True, False])
+def test_revoked_mid_turn_exits_to_coco_login_on_any_terminal(
+    fake_ws, fake_api, cfg_home, capsys, monkeypatch, tty
+) -> None:
+    async def on_chat(ws, _frame: dict) -> None:
+        await ws.close(4401, "CLI login revoked")
+
+    def no_login(_app: str) -> int:
+        raise AssertionError("no inline login")
+
+    fake_ws.on_chat = on_chat
+    save(fake_ws.url, {"refreshToken": "coco_cli_RT"})
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: tty, raising=False)
+    monkeypatch.setattr("coco.login.login", no_login)
+    lines = iter(["hello", "again", "/quit"])
+    code = Repl(
+        fake_ws.url,
+        read_line=lambda _p: next(lines),
+        access=AccessToken(fake_api.url, "coco_cli_RT"),
+    ).run()
+    assert code == Exit.AUTH
+    assert "coco login" in capsys.readouterr().err
+    assert load(fake_ws.url) is None
+    assert "resume" not in [f.get("type") for c in fake_ws.conns for f in c["frames"]]
+    assert len(fake_ws.conns) == 1
+
+
+def test_bootstrap_review_card_does_not_end_the_next_turn(
+    fake_ws, fake_api, cfg_home, capsys
+) -> None:
+    """A pending meta_review pushed at connect carries no conversationId: not this turn's frame."""
+
+    async def on_chat(ws, _frame: dict) -> None:
+        await ws.send(json.dumps({"type": "meta_review", "cardId": "P1", "seq": 1}))
+        await ws.send(json.dumps({"type": "complete", "conversationId": "C1", "message": "the answer", "seq": 2}))
+
+    fake_ws.on_chat = on_chat
+    save(fake_ws.url, {"refreshToken": "coco_cli_RT"})
+    assert _turn_once(_repl(fake_ws, fake_api)) is None
+    out = capsys.readouterr().out
+    assert "the answer" in out
+    assert "meta_review" in out
+
+
+def test_ctrl_c_racing_a_close_after_complete_shows_the_answer(
+    fake_ws, fake_api, cfg_home, capsys
+) -> None:
+    fake_ws.on_chat = _drop_after(
+        {"type": "complete", "conversationId": "C1", "message": "finished answer"}, 1012, ""
+    )
+    save(fake_ws.url, {"refreshToken": "coco_cli_RT"})
+    repl = _repl(fake_ws, fake_api)
+
+    async def go():
+        try:
+            await repl._open()
+            await repl._client.send({"type": "chat", "message": "hi"})
+            await _until(lambda: repl._client.closed)
+            return await asyncio.wait_for(repl._on_cancel(), 5)
+        finally:
+            await repl._drop()
+
+    assert asyncio.run(go()) is None
+    captured = capsys.readouterr()
+    assert "finished answer" in captured.out
+    assert "resend" not in captured.err
+
+
+def _sigint_in(repl: Repl, name: str, nth: int = 1) -> None:
+    real = getattr(repl, name)
+    calls = {"n": 0}
+
+    async def interrupt(*args, **kwargs):
+        calls["n"] += 1
+        if calls["n"] == nth:
+            os.kill(os.getpid(), signal.SIGINT)
+            await asyncio.sleep(5)
+        return await real(*args, **kwargs)
+
+    setattr(repl, name, interrupt)
+
+
+def test_ctrl_c_during_the_1011_backoff_exits_130(fake_ws, fake_api, cfg_home) -> None:
+    fake_ws.on_chat = _drop_after({"type": "token", "content": "hi "}, 1011, "auth check unavailable")
+    save(fake_ws.url, {"refreshToken": "coco_cli_RT"})
+    repl = _repl(fake_ws, fake_api)
+    _sigint_in(repl, "_on_auth_close")
+    lines = iter(["hello", "/quit"])
+    repl.read_line = lambda _p: next(lines)
+    assert repl.run() == repl_mod._SIGINT
+
+
+def test_second_ctrl_c_during_the_reconnect_after_cancel_exits_130(
+    fake_ws, fake_api, cfg_home, monkeypatch
+) -> None:
+    async def on_chat(ws, _frame: dict) -> None:
+        await ws.send(json.dumps({"type": "token", "content": "hi ", "seq": 1}))
+
+    async def on_cancel(ws, _frame: dict) -> None:
+        await ws.close(1012)
+
+    fake_ws.on_chat = on_chat
+    fake_ws.on_cancel = on_cancel
+    save(fake_ws.url, {"refreshToken": "coco_cli_RT"})
+    repl = _repl(fake_ws, fake_api)
+    _sigint_in(repl, "_drop")  # the first teardown after the cancel
+    real_out = repl_mod.out
+
+    def out_then_interrupt(text, **kwargs):
+        real_out(text, **kwargs)
+        if text == "hi ":
+            os.kill(os.getpid(), signal.SIGINT)  # the first Ctrl-C, once the token has streamed
+
+    monkeypatch.setattr(repl_mod, "out", out_then_interrupt)
+    lines = iter(["hello", "/quit"])
+    repl.read_line = lambda _p: next(lines)
+    assert repl.run() == repl_mod._SIGINT
+
+
+def _wait_buffered(repl: Repl):
+    async def go():
+        await repl._open()
+        await repl._client.send({"type": "chat", "message": "hi"})
+        await _until(repl._client.buffered)
+
+    return go
+
+
+def test_ctrl_c_keeps_a_buffered_answer_when_the_cancel_write_fails(
+    fake_ws, fake_api, cfg_home, capsys
+) -> None:
+    async def on_chat(ws, _frame: dict) -> None:
+        await ws.send(json.dumps({"type": "complete", "conversationId": "C1", "message": "kept answer", "seq": 1}))
+
+    fake_ws.on_chat = on_chat
+    save(fake_ws.url, {"refreshToken": "coco_cli_RT"})
+    repl = _repl(fake_ws, fake_api)
+
+    async def go():
+        try:
+            await _wait_buffered(repl)()
+
+            async def backpressure(_frame):
+                raise repl_mod.WsClosed("write failed")
+
+            repl._client.send = backpressure
+            return await asyncio.wait_for(repl._on_cancel(), 5)
+        finally:
+            await repl._drop()
+
+    assert asyncio.run(go()) is None
+    captured = capsys.readouterr()
+    assert "kept answer" in captured.out
+    assert "resend" not in captured.err
+
+
+def test_ctrl_c_drain_from_a_revoked_socket_exits_to_coco_login(
+    fake_ws, fake_api, cfg_home, capsys
+) -> None:
+    fake_ws.on_chat = _drop_after(
+        {"type": "complete", "conversationId": "C1", "message": "last answer"}, 4401, "CLI login revoked"
+    )
+    save(fake_ws.url, {"refreshToken": "coco_cli_RT"})
+    repl = _repl(fake_ws, fake_api)
+
+    async def go():
+        try:
+            await _wait_buffered(repl)()
+            await _until(lambda: repl._client.closed)
+            return await asyncio.wait_for(repl._on_cancel(), 5)
+        finally:
+            await repl._drop()
+
+    assert asyncio.run(go()) == Exit.AUTH
+    assert repl._finish(Exit.AUTH) == Exit.AUTH  # the exit path prints the hint and deletes
+    captured = capsys.readouterr()
+    assert "last answer" in captured.out
+    assert "coco login" in captured.err
+    assert load(fake_ws.url) is None
+
+
+def test_ctrl_c_sends_cancel_while_a_message_is_half_received(fake_ws, fake_api, cfg_home, capsys) -> None:
+    tasks: list = []
+
+    async def on_chat(ws, _frame: dict) -> None:
+        record = fake_ws.conns[-1]
+
+        async def parts():
+            yield '{"type": "complete", "conversationId": "C1", '
+            await _until(lambda: any(f.get("type") == "cancel" for f in record["frames"]))
+            yield '"message": "late answer", "seq": 1}'
+
+        tasks.append(asyncio.create_task(ws.send(parts())))
+
+    fake_ws.on_chat = on_chat
+    save(fake_ws.url, {"refreshToken": "coco_cli_RT"})
+    repl = _repl(fake_ws, fake_api)
+
+    async def go():
+        try:
+            await repl._open()
+            await repl._client.send({"type": "chat", "message": "hi"})
+            await asyncio.sleep(0.3)  # the first fragment is in; the rest is withheld
+            return await asyncio.wait_for(repl._on_cancel(), 5)
+        finally:
+            await repl._drop()
+
+    assert asyncio.run(go()) is None
+    assert "late answer" in capsys.readouterr().out
+
+
+def test_complete_arriving_while_the_cancel_write_fails_is_still_printed(
+    fake_ws, fake_api, cfg_home, capsys
+) -> None:
+    go_ahead = {"now": False}
+
+    async def on_chat(ws, _frame: dict) -> None:
+        await _until(lambda: go_ahead["now"])
+        await ws.send(json.dumps({"type": "complete", "conversationId": "C1", "message": "raced answer", "seq": 1}))
+
+    fake_ws.on_chat = on_chat
+    save(fake_ws.url, {"refreshToken": "coco_cli_RT"})
+    repl = _repl(fake_ws, fake_api)
+
+    async def go():
+        try:
+            await repl._open()
+            await repl._client.send({"type": "chat", "message": "hi"})
+
+            async def stalled_then_reset(_frame):
+                go_ahead["now"] = True
+                await _until(repl._client.buffered)  # the answer lands while the write is stalled
+                raise repl_mod.WsClosed("write failed")
+
+            repl._client.send = stalled_then_reset
+            return await asyncio.wait_for(repl._on_cancel(), 5)
+        finally:
+            await repl._drop()
+
+    assert asyncio.run(go()) is None
+    captured = capsys.readouterr()
+    assert "raced answer" in captured.out
+    assert "resend" not in captured.err
+
+
+def test_ctrl_c_after_a_protocol_error_still_exits_to_coco_login_on_a_revoked_close(
+    fake_ws, fake_api, cfg_home, capsys
+) -> None:
+    async def on_chat(ws, _frame: dict) -> None:
+        await ws.send("not json")
+        await ws.close(4401, "CLI login revoked")
+
+    fake_ws.on_chat = on_chat
+    save(fake_ws.url, {"refreshToken": "coco_cli_RT"})
+    repl = _repl(fake_ws, fake_api)
+
+    async def go():
+        try:
+            await _wait_buffered(repl)()
+            await _until(lambda: repl._client.closed)
+            return await asyncio.wait_for(repl._on_cancel(), 5)
+        finally:
+            await repl._drop()
+
+    assert asyncio.run(go()) == Exit.AUTH
+    assert repl._finish(Exit.AUTH) == Exit.AUTH
+    assert "coco login" in capsys.readouterr().err
+    assert load(fake_ws.url) is None
+
+
+@pytest.mark.parametrize("last", ["/quit", None])
+def test_revoked_close_landing_while_the_prompt_waits_exits_auth_on_quit_and_eof(
+    fake_ws, fake_api, cfg_home, capsys, last
+) -> None:
+    """The prompt must not stop the loop: the close that arrives during read_line is parsed first."""
+    prompting = threading.Event()
+
+    async def on_chat(ws, _frame: dict) -> None:
+        await ws.send(json.dumps({"type": "complete", "conversationId": "C1", "message": "last answer", "seq": 1}))
+        await _until(prompting.is_set)  # the close comes only once read_line is waiting
+        await ws.close(4401, "CLI login revoked")
+
+    fake_ws.on_chat = on_chat
+    save(fake_ws.url, {"refreshToken": "coco_cli_RT"})
+    repl = _repl(fake_ws, fake_api)
+    lines = iter(["hello"])
+
+    def read_line(_prompt):
+        try:
+            return next(lines)
+        except StopIteration:
+            prompting.set()
+            deadline = time.monotonic() + 3  # a blocked loop never sees the close: bounded, then red
+            while time.monotonic() < deadline and not repl._client.closed:
+                time.sleep(0.01)
+            if last is None:
+                raise EOFError
+            return last
+
+    repl.read_line = read_line
+    assert repl.run() == Exit.AUTH
+    captured = capsys.readouterr()
+    assert "last answer" in captured.out
+    assert "coco login" in captured.err
+    assert load(fake_ws.url) is None
+
+
+def test_reader_never_blocks_on_a_burst_and_a_replaced_client_leaves_no_reader(
+    fake_ws, fake_api, cfg_home
+) -> None:
+    async def on_chat(ws, _frame: dict) -> None:
+        for _ in range(40):
+            await ws.send(json.dumps({"type": "notice", "seq": 1}))
+        await ws.send(json.dumps({"type": "complete", "conversationId": "C1", "message": "end", "seq": 2}))
+        await ws.close(1012)
+
+    fake_ws.on_chat = on_chat
+    save(fake_ws.url, {"refreshToken": "coco_cli_RT"})
+    repl = _repl(fake_ws, fake_api)
+
+    async def go():
+        try:
+            await repl._open()
+            old = repl._client
+            reader = old._pump_task
+            await old.send({"type": "chat", "message": "hi"})
+            await _until(lambda: old._inbox.qsize() >= 42)  # 40 + complete + the close, nobody reading
+            await _until(lambda: old.closed)
+            await repl._open()  # replaces the closed client
+            assert repl._client is not old
+            return reader.done()
+        finally:
+            await repl._drop()
+
+    assert asyncio.run(go()) is True
+
+
+@pytest.mark.parametrize("where", ["turn", "connect"])
+def test_revoked_close_with_a_protocol_error_still_exits_auth(
+    fake_ws, fake_api, cfg_home, capsys, where
+) -> None:
+    async def bad_then_revoked(ws, _frame: dict) -> None:
+        await ws.send("not json")
+        await ws.close(4401, "CLI login revoked")
+
+    if where == "turn":
+        fake_ws.on_chat = bad_then_revoked
+    else:
+        fake_ws.on_session = bad_then_revoked
+    save(fake_ws.url, {"refreshToken": "coco_cli_RT"})
+    repl = _repl(fake_ws, fake_api)
+    lines = iter(["hello", "/quit"])
+    repl.read_line = lambda _p: next(lines)
+    assert repl.run() == Exit.AUTH
+    assert "coco login" in capsys.readouterr().err
+    assert load(fake_ws.url) is None
+
+
+def test_unwritable_store_still_prints_the_login_hint_and_exits_auth(
+    fake_ws, fake_api, cfg_home, capsys, monkeypatch
+) -> None:
+    fake_api.handlers["/api/auth/cli/refresh"] = lambda _req: (401, {"detail": "invalid_grant"})
+
+    def refuse(*_args, **_kwargs):
+        raise OSError("read-only store")
+
+    monkeypatch.setattr(creds, "delete", refuse)
+    save(fake_ws.url, {"refreshToken": "coco_cli_RT"})
+    repl = _repl(fake_ws, fake_api)
+    lines = iter(["hello", "/quit"])
+    repl.read_line = lambda _p: next(lines)
+    assert repl.run() == Exit.AUTH
+    assert "coco login" in capsys.readouterr().err
+
+
+def test_ctrl_c_during_the_revoked_teardown_still_deletes_and_exits_auth(
+    fake_ws, fake_api, cfg_home, capsys
+) -> None:
+    fake_ws.on_chat = _drop_after(
+        {"type": "complete", "conversationId": "C1", "message": "last answer"}, 4401, "CLI login revoked"
+    )
+    save(fake_ws.url, {"refreshToken": "coco_cli_RT"})
+    repl = _repl(fake_ws, fake_api)
+    _sigint_in(repl, "_drop")
+    lines = iter(["hello", "/quit"])
+
+    def read_line(_prompt):
+        line = next(lines)
+        if line == "/quit":
+            time.sleep(0.3)  # the close behind the answer lands first
+        return line
+
+    repl.read_line = read_line
+    try:
+        code = repl.run()
+    except KeyboardInterrupt:
+        code = "KeyboardInterrupt escaped"
+    assert code == Exit.AUTH
+    assert "coco login" in capsys.readouterr().err
+    assert load(fake_ws.url) is None
+
+
+def test_invalid_grant_on_the_first_refresh_deletes_the_login(fake_ws, fake_api, cfg_home, capsys) -> None:
+    fake_api.handlers["/api/auth/cli/refresh"] = lambda _req: (401, {"detail": "invalid_grant"})
+    save(fake_ws.url, {"refreshToken": "coco_cli_RT"})
+    repl = _repl(fake_ws, fake_api)
+    lines = iter(["hello", "/quit"])
+    repl.read_line = lambda _p: next(lines)
+    assert repl.run() == Exit.AUTH
+    assert "coco login" in capsys.readouterr().err
+    assert load(fake_ws.url) is None

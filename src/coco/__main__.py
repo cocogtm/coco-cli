@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 
 from coco import commands, login, openpage, resources
@@ -103,7 +104,15 @@ def main(argv: list[str] | None = None) -> int:
             return openpage.open_page(app, args.page)
         if args.cmd in ("strategies", "tasks", "chats"):
             return resources.run(app, args)
-        return Repl(app, conversation=args.conversation).run()
+        repl = Repl(app, conversation=args.conversation)
+        code = repl.run()
+        if repl.prompt_blocked():
+            # A daemon thread still holds the stdin lock; a normal interpreter shutdown would
+            # wait on it forever (measured on Linux after Ctrl-C at the prompt).
+            sys.stdout.flush()
+            sys.stderr.flush()
+            os._exit(int(code))
+        return code
     except ConfigError as exc:
         err(str(exc))
         return Exit.CONFIG

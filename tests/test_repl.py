@@ -316,3 +316,15 @@ def test_repl_rejects_malformed_access_token(fake_ws, fake_api, cfg_home, capsys
     blob = captured.out + captured.err
     assert secret not in blob
     assert "bad token" not in blob
+
+
+def test_non_string_frame_type_does_not_crash(cfg_home) -> None:
+    frames = iter([{"type": ["x"]}, {"type": {"a": 1}}, {"type": "complete", "message": "ok"}])
+
+    class Stub:
+        async def recv(self) -> dict:
+            return next(frames)
+
+    repl = Repl("http://127.0.0.1:1", read_line=_read([]))
+    repl._client = Stub()  # type: ignore[assignment]
+    asyncio.run(repl._read_until_end())

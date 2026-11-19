@@ -211,3 +211,18 @@ def test_chats_and_task_show_omit_tokens(fake_api, cfg_home, capsys) -> None:
     assert REFRESH not in streamed
     assert ACCESS not in streamed
     assert cfg_home.is_dir()
+
+
+def test_invalid_grant_deletes_login_and_exits_auth(fake_api, cfg_home, capsys) -> None:
+    from coco.creds import load
+
+    app = fake_api.url
+    _sign_in(app)
+    fake_api.handlers["/api/auth/cli/refresh"] = lambda _req: (401, {"detail": "invalid_grant"})
+    code = main(["strategies", "list", "--app", app])
+    captured = capsys.readouterr()
+
+    assert code == 2
+    assert "coco login" in captured.err
+    assert load(app) is None
+    assert REFRESH not in captured.out + captured.err
