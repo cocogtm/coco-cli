@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 import time
 
+import pytest
+
 from coco.authapi import AccessToken
 from coco.config import Exit
 from coco.creds import load, save
@@ -105,20 +107,21 @@ def test_each_answer_goes_to_the_card_shown(fake_ws, fake_api, cfg_home) -> None
     assert got == {"T1": True, "T2": False}
 
 
-def test_line_typed_at_a_cancelled_card_prompt_reaches_the_next_prompt(cfg_home) -> None:
+def _cancelled_card_line(typed: str, *, before_prompt: bool, capsys) -> tuple[str, list[str], str]:
+    """Ctrl-C at the card prompt, the user types `typed`, then `chat line` at the next `> `."""
     import asyncio
     import threading
 
-    gate = threading.Event()
-    reading = threading.Event()
-
+    gate, reading = threading.Event(), threading.Event()
     calls: list[str] = []
 
     def read_line(prompt: str) -> str:
         calls.append(prompt)
-        reading.set()
-        gate.wait(5)
-        return "hello after ctrl-c"
+        if len(calls) == 1:
+            reading.set()
+            gate.wait(5)
+            return typed
+        return "chat line"
 
     repl = Repl("http://127.0.0.1:1", read_line=read_line, interactive=True)
 
@@ -131,13 +134,28 @@ def test_line_typed_at_a_cancelled_card_prompt_reaches_the_next_prompt(cfg_home)
             await task
         except asyncio.CancelledError:
             pass
+        if before_prompt:
+            gate.set()  # typed before the chat prompt exists: carried
+            await asyncio.sleep(0.1)
         waiter = asyncio.ensure_future(repl._prompt())
         await asyncio.sleep(0.05)
-        gate.set()  # the user now types the next line
+        gate.set()  # typed while the chat prompt waits on the stale reader
         return await asyncio.wait_for(waiter, 3)
 
-    assert asyncio.run(scenario()) == "hello after ctrl-c"
-    assert len(calls) == 1  # one stdin reader, never two
+    capsys.readouterr()
+    sent = asyncio.run(scenario())
+    captured = capsys.readouterr()
+    return sent, calls, captured.err + captured.out
+
+
+@pytest.mark.parametrize("before_prompt", [False, True])
+def test_line_typed_at_a_cancelled_card_prompt_is_never_sent_as_chat(
+    cfg_home, capsys, before_prompt
+) -> None:
+    sent, calls, shown = _cancelled_card_line("n", before_prompt=before_prompt, capsys=capsys)
+    assert sent == "chat line"  # the card answer is not chat; the next line typed at `> ` is
+    assert calls[1:] == ["> "]  # the stale card reader, then exactly one real `> ` prompt
+    assert '"n" was not sent' in shown  # the user is told, not silently dropped
 
 
 def test_ctrl_c_during_the_herdr_report_never_shows_the_card_prompt(cfg_home) -> None:
@@ -175,35 +193,3 @@ def test_ctrl_c_during_the_herdr_report_never_shows_the_card_prompt(cfg_home) ->
 
     assert asyncio.run(scenario()) == "typed at the chat prompt"
     assert prompts == ["> "]  # the stale card prompt was never drawn
-
-
-def test_line_typed_at_a_cancelled_card_prompt_is_echoed_behind_the_chat_prompt(cfg_home, capsys) -> None:
-    import asyncio
-    import threading
-
-    gate, reading = threading.Event(), threading.Event()
-
-    def read_line(prompt: str) -> str:
-        reading.set()
-        gate.wait(5)
-        return "n"
-
-    repl = Repl("http://127.0.0.1:1", read_line=read_line, interactive=True)
-
-    async def scenario() -> str:
-        task = asyncio.ensure_future(repl._card("approval_needed", _CARD))
-        while not reading.is_set():
-            await asyncio.sleep(0.01)
-        task.cancel()
-        try:
-            await task
-        except asyncio.CancelledError:
-            pass
-        waiter = asyncio.ensure_future(repl._prompt())
-        await asyncio.sleep(0.05)
-        gate.set()
-        return await asyncio.wait_for(waiter, 3)
-
-    capsys.readouterr()
-    assert asyncio.run(scenario()) == "n"
-    assert "> n" in capsys.readouterr().out  # the user sees `> ` and what goes out as chat

@@ -108,23 +108,27 @@ class Repl:
 
     async def _prompt(self) -> str:
         """read_line on a daemon thread, so the loop keeps parsing the socket while the prompt waits."""
-        if self._carry is not None:  # typed at an abandoned card prompt: it is the next prompt's line
+        if self._carry is not None:  # typed at an abandoned card prompt: a card answer, never chat
             failed, value = self._carry
             self._carry = None
             if failed:
                 raise value  # type: ignore[misc]
-            print(f"> {value}")  # the user never saw `> ` when typing it: show what goes out as chat
-            return value  # type: ignore[return-value]
-        if self._reading:  # that stale reader still owns stdin; its next line is ours
+            self._not_sent(value)
+        elif self._reading:  # that stale reader still owns stdin; its next line is not chat either
             self._orphan_wait = asyncio.get_running_loop().create_future()
             line = await self._orphan_wait
             if line is not _RETRY:
-                print(f"> {line}")  # typed at the card prompt: show it behind `> ` before it is sent
-                return line
+                self._not_sent(line)
         return await self._on_thread(lambda: self.read_line("> "))
 
+    @staticmethod
+    def _not_sent(line: object) -> None:
+        shown = str(line)
+        shown = shown[:40] + "\u2026" if len(shown) > 40 else shown
+        err(f'(card closed \u2014 "{shown}" was not sent; type it again at > to send it as chat)')
+
     def _orphaned(self, failed: bool, value: object) -> None:
-        """Runs on the stale card thread: hand what it read to the prompt, never drop it."""
+        """Runs on the stale card thread: hand what it read to the prompt, which reports it (never chat)."""
         loop = self._loop
 
         def put() -> None:
