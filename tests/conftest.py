@@ -39,6 +39,7 @@ class _Handler(BaseHTTPRequestHandler):
             "path": self.path,
             "headers": {key: value for key, value in self.headers.items()},
             "body": body,
+            "raw": raw,
         }
         api.requests.append(item)
         handler = api.handlers.get(self.path)
@@ -295,6 +296,7 @@ def drive(fake_ws, fake_api, cfg_home, monkeypatch):
             await ws.send(json.dumps({"type": "complete", "conversationId": "C1", "message": "ok"}))
 
         async def on_chat(ws, _frame: dict) -> None:
+            done["sent"] = False
             for card in cards:
                 await ws.send(json.dumps(card))
             if replies == 0:

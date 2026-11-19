@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import urllib.parse
 
-from coco import cards, creds, herdr
+from coco import cards, creds, files, herdr
 from coco.authapi import AccessToken, ApiError, ApiTimeout, AuthError, InvalidGrant
 from coco.config import Exit
 from coco.output import err, notice, out
@@ -59,6 +59,8 @@ class Repl:
         self._got_frame = False
         self._turn_state = cards.Turn()
         self._cancelling = False
+        self.mode: str | None = None
+        self.attachments: list[dict] = []
 
     def run(self) -> int:
         entry = creds.load(self.app)
@@ -88,6 +90,12 @@ class Repl:
                         self.conversation_id = None
                         self._started = False
                         out("new conversation")
+                        continue
+                    if text == "/mode" or text.startswith("/mode "):
+                        self._set_mode(text[5:].strip())
+                        continue
+                    if text == "/attach" or text.startswith("/attach "):
+                        self._attach(text[7:].strip())
                         continue
                     if text == "/open" or text.startswith("/open "):
                         target = text[5:].strip()
@@ -352,12 +360,46 @@ class Repl:
         self._turn_state.linked.add(kind)
         out(f"open in web to answer: {self._card_url(frame)}")
 
+    def _set_mode(self, value: str) -> None:
+        if value == "":
+            out(f"mode: {self.mode or 'not set (server default)'}")
+        elif value not in ("ask", "autonomous"):
+            err("usage: /mode ask|autonomous")
+        else:
+            self.mode = value
+            out(f"mode: {value}")
+            if value == "autonomous":
+                out("autonomous: record writes run without asking; sends, deletes and paid "
+                    "lookups still ask.")
+
+    def _attach(self, path: str) -> None:
+        if path == "":
+            for item in self.attachments:
+                out(f"queued: {item['displayName']} ({item['sizeBytes']} bytes)")
+            return
+        try:
+            item = files.upload(self.access.app, self.access.get(), path)
+        except files.AttachError as exc:
+            err(f"cannot attach: {exc}")
+            return
+        except (AuthError, ApiError) as exc:
+            err(f"cannot attach: {exc}")
+            return
+        self.attachments.append(item)
+        out(f"attached: {item['displayName']} ({item['sizeBytes']} bytes)")
+
     def _chat_frame(self, message: str) -> dict:
+        extra: dict = {}
+        if self.mode:
+            extra["autonomyMode"] = self.mode
+        if self.attachments:
+            extra["attachments"] = self.attachments
+            self.attachments = []
         if self.conversation_id:
-            return chat_frame(message, conversation_id=self.conversation_id)
+            return chat_frame(message, conversation_id=self.conversation_id, **extra)
         if not self._started:
-            return chat_frame(message, start_new=True)
-        return chat_frame(message)
+            return chat_frame(message, start_new=True, **extra)
+        return chat_frame(message, **extra)
 
     def _announce(self) -> None:
         conversation_id = self.conversation_id
