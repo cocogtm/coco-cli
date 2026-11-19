@@ -110,6 +110,7 @@ class Repl:
         self._revoked_seen = False  # sticky across client replacement
         self._revoked_message = _REVOKED
         self._hinted = False
+        self._prompt_thread: threading.Thread | None = None
 
     async def _prompt(self) -> str:
         """read_line on a daemon thread, so the loop keeps parsing the socket while the prompt waits."""
@@ -132,8 +133,14 @@ class Repl:
             except RuntimeError:  # the loop is gone (Ctrl-C): nobody is waiting
                 pass
 
-        threading.Thread(target=work, daemon=True).start()
+        self._prompt_thread = threading.Thread(target=work, daemon=True)
+        self._prompt_thread.start()
         return await fut
+
+    def prompt_blocked(self) -> bool:
+        """True while a prompt thread still sits in read_line (after Ctrl-C at the prompt)."""
+        thread = self._prompt_thread
+        return thread is not None and thread.is_alive()
 
     def run(self) -> int:
         """Run the session; on every exit path a revoked login is deleted and ends in Exit.AUTH."""
