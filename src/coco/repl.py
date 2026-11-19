@@ -381,7 +381,7 @@ class Repl:
                         return
                     continue
             kind = frame.get("type")
-            if kind in _TURN_KINDS:
+            if isinstance(kind, str) and kind in _TURN_KINDS:
                 self._got_frame = True
             if kind == "token":
                 content = frame.get("content")
