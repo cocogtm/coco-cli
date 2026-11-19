@@ -127,6 +127,10 @@ class AccessToken:
         self._token = token
         self._expiry = self.clock() + expires_in
 
+    def invalidate(self) -> None:
+        """Drop the cached access token so the next get() refreshes it."""
+        self._token = None
+
     def get(self) -> str:
         now = self.clock()
         if self._token is None or self._expiry - now < 60:
