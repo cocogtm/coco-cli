@@ -104,3 +104,23 @@ def test_tighten_chmod_failure_is_not_a_traceback(cfg_home, capsys, monkeypatch)
     monkeypatch.setattr(os, "chmod", deny)
     assert load("https://app.example") is None
     assert "could not tighten" in capsys.readouterr().err
+
+
+def test_load_never_chmods_through_a_symlink(cfg_home, tmp_path) -> None:
+    target = tmp_path / "other.json"
+    target.write_text("{}", encoding="utf-8")
+    os.chmod(target, 0o644)
+    cred = path()
+    cred.parent.mkdir(parents=True, exist_ok=True)
+    cred.symlink_to(target)
+    load("https://app.joinco.co")
+    assert stat.S_IMODE(target.stat().st_mode) == 0o644
+
+
+def test_save_is_owner_readable_under_restrictive_umask(cfg_home) -> None:
+    old = os.umask(0o777)
+    try:
+        save("https://app.joinco.co", {"refreshToken": "r", "loginId": "L"})
+    finally:
+        os.umask(old)
+    assert stat.S_IMODE(path().stat().st_mode) == 0o600

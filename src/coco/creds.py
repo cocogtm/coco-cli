@@ -36,6 +36,8 @@ def _keep(entry: dict) -> dict:
 
 def _tighten(target: Path) -> None:
     try:
+        if target.is_symlink():
+            return  # never chmod through a link to someone else's file
         if stat.S_IMODE(target.stat().st_mode) & 0o077:
             os.chmod(target, 0o600)
             err("credentials file permissions were too open; tightened to 0600")
@@ -86,6 +88,7 @@ def _write_store(store: dict[str, dict]) -> None:
         os.chmod(directory, 0o700)
         descriptor, tmp_name = tempfile.mkstemp(prefix=".credentials-", dir=directory)
         temporary = Path(tmp_name)
+        os.fchmod(descriptor, 0o600)
         with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
             json.dump(store, handle)
             handle.flush()

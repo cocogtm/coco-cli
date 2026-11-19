@@ -31,3 +31,10 @@ def test_main_rejects_cleartext_remote_app(tmp_path, monkeypatch, capsys) -> Non
         "app URL must use https (http is allowed only for localhost)"
         in capsys.readouterr().err
     )
+
+
+def test_normalize_app_malformed_ipv6_is_a_config_error() -> None:
+    from coco.config import ConfigError
+
+    with pytest.raises(ConfigError):
+        normalize_app("http://[::1")
