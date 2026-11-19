@@ -96,3 +96,127 @@ def fake_api():
 def cfg_home(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
     return tmp_path
+
+
+class _FakeWs:
+    def __init__(self) -> None:
+        self.url = ""
+        self.conns: list[dict] = []
+        self.valid_tokens = None
+        self.on_chat = None
+
+
+@pytest.fixture
+def fake_ws():
+    import asyncio
+    import json
+    import logging
+    import threading
+
+    from websockets.asyncio.server import serve
+    from websockets.exceptions import ConnectionClosed
+    from websockets.headers import parse_subprotocol
+
+    api = _FakeWs()
+    loop = asyncio.new_event_loop()
+    ready = threading.Event()
+    stop = asyncio.Event()
+
+    def bearer(items: list[str]) -> str | None:
+        prefix = "coco.token."
+        for item in items:
+            if item.startswith(prefix):
+                return item[len(prefix) :]
+        return None
+
+    def select_subprotocol(_connection, subprotocols):
+        token = bearer([str(item) for item in subprotocols])
+        allowed = api.valid_tokens
+        if allowed is not None and token not in allowed:
+            return "coco.v1"
+        if "coco.v1" in subprotocols:
+            return "coco.v1"
+        return subprotocols[0] if subprotocols else None
+
+    async def handler(ws) -> None:
+        items: list[str] = []
+        request = ws.request
+        if request is not None:
+            for value in request.headers.get_all("Sec-WebSocket-Protocol"):
+                items.extend(parse_subprotocol(value))
+        token = bearer(items)
+        record = {"subprotocols": items, "frames": [], "token": token}
+        api.conns.append(record)
+        allowed = api.valid_tokens
+        if allowed is not None and token not in allowed:
+            await ws.close(4401)
+            return
+        await ws.send(json.dumps({"type": "session", "token": "S1"}))
+        try:
+            async for raw in ws:
+                if not isinstance(raw, str):
+                    continue
+                try:
+                    frame = json.loads(raw)
+                except json.JSONDecodeError:
+                    continue
+                if not isinstance(frame, dict):
+                    continue
+                record["frames"].append(frame)
+                if frame.get("type") != "chat":
+                    continue
+                hook = api.on_chat
+                if hook is not None:
+                    await hook(ws, frame)
+                    continue
+                await ws.send(json.dumps({"type": "token", "content": "hi ", "seq": 1}))
+                await ws.send(json.dumps({"type": "token", "content": "there", "seq": 2}))
+                await ws.send(
+                    json.dumps(
+                        {
+                            "type": "complete",
+                            "conversationId": "C1",
+                            "message": "hi there",
+                            "seq": 3,
+                        }
+                    )
+                )
+        except ConnectionClosed:
+            return
+
+    silent = logging.Logger("coco.ws.fake")  # noqa: LOG001
+    silent.setLevel(logging.CRITICAL + 1)
+    silent.addHandler(logging.NullHandler())
+
+    async def serve_until_stopped() -> None:
+        async with serve(
+            handler,
+            "127.0.0.1",
+            0,
+            select_subprotocol=select_subprotocol,
+            logger=silent,
+        ) as server:
+            port = server.sockets[0].getsockname()[1]
+            api.url = f"http://127.0.0.1:{port}"
+            ready.set()
+            await stop.wait()
+
+    def run() -> None:
+        asyncio.set_event_loop(loop)
+        try:
+            loop.run_until_complete(serve_until_stopped())
+        finally:
+            loop.close()
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    try:
+        if not ready.wait(5):
+            raise RuntimeError("fake_ws did not start")
+        yield api
+    finally:
+        if loop.is_running():
+            loop.call_soon_threadsafe(stop.set)
+        else:
+            stop.set()
+        thread.join(timeout=5)
