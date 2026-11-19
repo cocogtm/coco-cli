@@ -155,7 +155,6 @@ class Repl:
         sent = False
         self._got_frame = False
         self._expiries = self._unavailable = 0
-        self._after_expiry = False
         plain_drops = 0
         while plain_drops < 3:
             try:
@@ -258,6 +257,7 @@ class Repl:
             try:
                 await self._client.connect(resume=resume, new_chat=new_chat)
                 self._resume_sent = resume is not None
+                self._after_expiry = False
                 return None
             except (LoginRevoked, TokenExpired, AuthUnavailable) as exc:
                 status = await self._on_auth_close(exc)

@@ -248,3 +248,21 @@ def test_revoke_keeps_a_newer_login_from_another_terminal(
     save(fake_ws.url, {"refreshToken": "coco_cli_RT"})
     assert _run(fake_ws, fake_api, ["hello"]) == Exit.AUTH
     assert load(fake_ws.url)["refreshToken"] == "coco_cli_NEW"
+
+
+def test_refresh_failure_on_resend_after_expiry_is_auth(fake_ws, fake_api, cfg_home) -> None:
+    async def on_chat(ws, _frame: dict) -> None:
+        await ws.close(4401, _EXPIRED)
+
+    fake_ws.on_chat = on_chat
+    calls = {"n": 0}
+
+    def refresh(_req: dict):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return 200, {"token": "jwt2.payload.sig", "expiresIn": 900}
+        return 503, {"error": "down"}
+
+    fake_api.handlers["/api/auth/cli/refresh"] = refresh
+    save(fake_ws.url, {"refreshToken": "coco_cli_RT"})
+    assert _run(fake_ws, fake_api, ["hello", "again"]) == Exit.AUTH
