@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import sys
+import threading
 import urllib.parse
 
 from coco import cards, creds, files, herdr
@@ -12,6 +13,9 @@ from coco.config import Exit
 from coco.output import err, notice, out
 from coco.ws_client import (
     AuthRejected,
+    AuthUnavailable,
+    LoginRevoked,
+    TokenExpired,
     WsClient,
     WsClosed,
     WsError,
@@ -19,11 +23,30 @@ from coco.ws_client import (
     WsTimeout,
     cancel_frame,
     chat_frame,
+    classify_close,
 )
 
 _SIGNED_OUT = "not signed in; run `coco login`"
 _EXPIRED = "Your CLI login expired or was revoked. Run `coco login`."
 _REJECTED = "authentication rejected; run `coco login`"
+_REVOKED = "Your CLI login was revoked. Run `coco login`."
+_UNAVAILABLE = "login check unavailable; try again shortly"
+_IDLE_REFRESH = 600  # seconds of JWT left below which an idle session refreshes
+_SEND_REFRESH = 300  # ... and below which a chat is not sent on the old socket
+_BACKOFF = (1, 2, 4)  # seconds before each retry after a 1011 `auth check unavailable`
+_SIGINT = 130
+_DRAIN = 2  # seconds to wait for a cancel to be answered
+
+# the server pushes these at connect, with no conversationId: never the answer to a chat
+_BOOTSTRAP_CARDS = frozenset({"meta_review", "belief_review"})
+_INTERRUPTED = "request interrupted; resend"
+_PARTLY_RAN = "request interrupted; it may have partly run - check before resending"
+_SIDE_EFFECT_KINDS = frozenset({"autonomous_action", "artifact_ready"})
+
+
+def _is_side_effect(kind: object) -> bool:
+    return isinstance(kind, str) and (kind.startswith("tool_") or kind in _SIDE_EFFECT_KINDS)
+
 
 def _exit_for(exc: BaseException) -> int:
     if isinstance(exc, (WsTimeout, ApiTimeout)):
@@ -61,7 +84,14 @@ class Repl:
         self._first_chat = False
         self._reported: str | None = None
         self._streamed = False
-        self._got_frame = False
+        self._side_effect = False
+        self._expiries = 0
+        self._unavailable = 0
+        self._after_expiry = False
+        self._revoked_seen = False  # sticky across client replacement
+        self._revoked_message = _REVOKED
+        self._hinted = False
+        self._prompt_thread: threading.Thread | None = None
         self._turn_state = cards.Turn()
         self._cancelling = False
         self._owed: str | None = None
@@ -69,7 +99,70 @@ class Repl:
         self.mode: str | None = None
         self.attachments: list[dict] = []
 
+    async def _prompt(self) -> str:
+        """read_line on a daemon thread, so the loop keeps parsing the socket while the prompt waits."""
+        return await self._on_thread(lambda: self.read_line("> "))
+
+    async def _on_thread(self, fn):
+        """Run a blocking call on the daemon thread prompt_blocked() watches (card answers use it too)."""
+        loop = asyncio.get_running_loop()
+        fut: asyncio.Future = loop.create_future()
+
+        def deliver(setter, value) -> None:
+            if not fut.done():
+                setter(value)
+
+        def work() -> None:
+            try:
+                value = fn()
+            except BaseException as exc:  # noqa: BLE001 - EOFError and friends go back to the loop
+                setter, value = fut.set_exception, exc
+            else:
+                setter = fut.set_result
+            try:
+                loop.call_soon_threadsafe(deliver, setter, value)
+            except RuntimeError:  # the loop is gone (Ctrl-C): nobody is waiting
+                pass
+
+        self._prompt_thread = threading.Thread(target=work, daemon=True)
+        self._prompt_thread.start()
+        return await fut
+
+    def prompt_blocked(self) -> bool:
+        """True while a prompt thread still sits in read_line (after Ctrl-C at the prompt)."""
+        thread = self._prompt_thread
+        return thread is not None and thread.is_alive()
+
     def run(self) -> int:
+        """Run the session; on every exit path a revoked login is deleted and ends in Exit.AUTH."""
+        code = _SIGINT  # only a Ctrl-C that escaped everything leaves this value
+        try:
+            code = self._run()
+        except KeyboardInterrupt:
+            pass
+        finally:
+            try:
+                code = self._finish(code)
+            except KeyboardInterrupt:  # the hint is printed before the first interruptible step
+                code = Exit.AUTH if self._revoked_seen else code
+        return code
+
+    def _finish(self, code: int) -> int:
+        client = self._client
+        self._absorb(client)
+        herdr.release()
+        if not self._revoked_seen:
+            return code
+        if not self._hinted:
+            self._hinted = True
+            err(self._revoked_message)  # first: a store that cannot be rewritten must not hide the way out
+        try:
+            creds.delete(self.app, only_if_refresh=self.access.refresh_token)  # never a newer login
+        except Exception:  # noqa: BLE001, S110
+            pass
+        return Exit.AUTH
+
+    def _run(self) -> int:
         entry = creds.load(self.app)
         refresh = None if not isinstance(entry, dict) else entry.get("refreshToken")
         if not isinstance(refresh, str) or refresh.strip() == "":
@@ -84,7 +177,11 @@ class Repl:
                     try:
                         if self._reported != "blocked":
                             self._report("idle")
-                        line = self.read_line("> ")
+                        status = runner.run(self._refresh_if_low(_IDLE_REFRESH))
+                        if status is not None:
+                            code = status
+                            break
+                        line = runner.run(self._prompt())
                     except (KeyboardInterrupt, EOFError):
                         out("")
                         break
@@ -122,20 +219,36 @@ class Repl:
                         self._report("working")
                         status = runner.run(self._turn(text))
                     except KeyboardInterrupt:
+                        code = _SIGINT  # Ctrl-C escaped the turn's own cancel handling
                         break
                     if status is not None:
                         code = status
                         break
             finally:
-                herdr.release()
                 client = self._client
+                self._absorb(client)  # before the teardown can be interrupted
                 self._client = None
                 if client is not None:
                     try:
                         runner.run(client.close())
                     except Exception:  # noqa: BLE001, S110
                         pass
+                    finally:
+                        self._absorb(client)
         return code
+
+    def _handle_close(self, code: int | None, reason: str):
+        """The one place a close is judged: a revoked login is remembered for every exit path."""
+        found = classify_close(code, reason)
+        if isinstance(found, LoginRevoked):
+            self._revoked_seen = True
+        return found
+
+    def _absorb(self, client: WsClient | None) -> None:
+        """A client's first close is the record of it; read it before the client goes away."""
+        first = None if client is None else client.first_close
+        if first is not None:
+            self._handle_close(*first)
 
     async def _turn(self, text: str) -> int | None:
         frame = self._chat_frame(text)
@@ -145,50 +258,46 @@ class Repl:
         self._turn_state = cards.Turn()
         self._cancelling = False
         sent = False
-        self._got_frame = False
-        for _attempt in range(3):
+        self._side_effect = False
+        self._expiries = self._unavailable = 0
+        plain_drops = 0
+        while plain_drops < 3:
             try:
                 status = await self._open()
+                if status is None and not sent:
+                    status = await self._refresh_if_low(_SEND_REFRESH)
             except asyncio.CancelledError:
+                await self._drop()  # a connect cut short leaves no half-open session behind
                 return None
             if status is not None:
                 return status
             resume_sent = self._resume_sent
             self._resume_sent = False
             try:
-                just_sent = False
                 if not sent:
+                    sent = True  # a send that raises may already have written it: never resend
                     await self._client.send(frame)
-                    sent = True
                     if "attachments" in frame:
                         self.attachments = []  # cleared only once the chat frame is out
-                    just_sent = True
                     self._started = True
                     self._new_chat = False
-                await self._read_until_end(
-                    resume_pending=resume_sent, mid_turn=not just_sent
-                )
+                await self._read_until_end(resume_pending=resume_sent)
             except asyncio.CancelledError:
                 return await self._on_cancel()
-            except AuthRejected:
+            except AuthRejected as exc:
+                if isinstance(exc, LoginRevoked):
+                    return await self._mid_turn_close(exc)
                 return await self._interrupted()
-            except WsClosed:
-                client = self._client
+            except WsClosed as exc:
                 if sent:
-                    # resume only when the server provably saw the chat; never resend it
-                    if (
-                        self._got_frame
-                        and client is not None
-                        and isinstance(client.session_token, str)
-                    ):
-                        self._resume = (client.session_token, client.last_seq)
-                        await self._drop()
-                        continue
-                    err("request interrupted; resend")
-                    if not self.conversation_id and self._first_chat:
-                        self._started = False  # resend must start a new conversation
-                    await self._drop()
-                    return None
+                    return await self._mid_turn_close(exc)
+                if isinstance(exc, (TokenExpired, AuthUnavailable)):
+                    status = await self._on_auth_close(exc)
+                    if status is not None:
+                        return status
+                else:
+                    plain_drops += 1
+                client = self._client
                 if client is not None and isinstance(client.session_token, str):
                     self._resume = (client.session_token, client.last_seq)
                 else:
@@ -204,6 +313,38 @@ class Repl:
         await self._drop()
         return None
 
+    async def _mid_turn_close(self, exc: BaseException) -> int | None:
+        """A close with no terminal frame: the server cancelled the turn, so never replay it.
+
+        Report it, forget the session token and cursor, and reconnect on a fresh session;
+        the next chat continues the last saved conversation.
+        """
+        err(_PARTLY_RAN if self._side_effect else _INTERRUPTED)
+        if not self.conversation_id and self._first_chat:
+            self._started = False  # resend must start a new conversation
+        if isinstance(exc, (LoginRevoked, TokenExpired, AuthUnavailable)):
+            status = await self._on_auth_close(exc)
+            if status is not None:
+                return status
+        self._resume = None
+        await self._drop()
+        try:
+            return await self._open()
+        except asyncio.CancelledError:
+            return _SIGINT  # Ctrl-C while reconnecting after a drop
+
+    async def _refresh_if_low(self, floor: float) -> int | None:
+        """Swap to a fresh JWT before the old one lapses: same refresh and resume as a 4401."""
+        client = self._client
+        if client is None or client.closed or self.access.seconds_left() >= floor:
+            return None
+        self.access.invalidate()
+        self._after_expiry = True  # a refresh the server rejects means revoked, as after a 4401
+        if isinstance(client.session_token, str):
+            self._resume = (client.session_token, client.last_seq)
+        await self._drop()
+        return await self._open()
+
     def _report(self, state: str) -> None:
         if state == self._reported:
             return
@@ -211,13 +352,24 @@ class Repl:
         herdr.report(state)
 
     async def _open(self) -> int | None:
+        if self._revoked_seen:
+            return await self._revoked()
         client = self._client
         if client is not None:
             # ponytail: optimisation only (lets a close that already arrived be seen);
-            # correctness rests on _got_frame, not on this timer
+            # a missed close surfaces as WsClosed on send and is handled as an interrupted turn
             await asyncio.sleep(0.05)
         if client is not None and not client.closed:
             return None
+        if client is not None:
+            self._absorb(client)
+            if self._revoked_seen:
+                return await self._revoked()
+            pending = client.close_error()  # closed between turns with a v1.2 reason
+            if pending is not None:
+                status = await self._on_auth_close(pending)
+                if status is not None:
+                    return status
         if (
             client is not None
             and client.closed
@@ -225,6 +377,8 @@ class Repl:
             and isinstance(client.session_token, str)
         ):
             self._resume = (client.session_token, client.last_seq)
+        if client is not None:
+            await client.close()  # the old reader goes with it
         self._client = WsClient(self.app, self.access)
         resume = self._resume
         self._resume = None
@@ -234,7 +388,14 @@ class Repl:
             try:
                 await self._client.connect(resume=resume, new_chat=new_chat)
                 self._resume_sent = resume is not None
+                self._after_expiry = False
                 return None
+            except (LoginRevoked, TokenExpired, AuthUnavailable) as exc:
+                status = await self._on_auth_close(exc)
+                if status is not None:
+                    return status
+                await self._drop()
+                self._client = WsClient(self.app, self.access)
             except AuthRejected:
                 attempt += 1
                 if attempt >= 2:
@@ -243,33 +404,86 @@ class Repl:
                 self.access.invalidate()
                 await self._client.close()
             except InvalidGrant:
-                err(_EXPIRED)
-                return Exit.AUTH
+                return await self._revoked(_REVOKED if self._after_expiry else _EXPIRED)
             except AuthError as exc:
                 err(str(exc))
                 return Exit.AUTH
             except (ApiError, WsError) as exc:
+                if self._after_expiry and isinstance(exc, (ApiError, ApiTimeout)):
+                    err(_REJECTED)  # the refresh behind a Token expired close failed
+                    return Exit.AUTH
                 err(str(exc))
                 return _exit_for(exc)
 
     async def _on_cancel(self) -> int | None:
         client = self._client
-        if client is None or client.closed:
-            return None
+        if client is None:
+            return await self._mid_turn_close(WsClosed("connection closed"))
         self._cancelling = True
         try:
-            await client.send(cancel_frame())
-            await self._read_until_end()
+            # whole messages already received come first, before and after the cancel attempt
+            if not await self._read_until_end(buffered_only=True):
+                try:
+                    if not client.closed:
+                        await client.send(cancel_frame())
+                    async with asyncio.timeout(_DRAIN):  # an unanswered cancel never blocks
+                        await self._read_until_end()
+                except (WsClosed, AuthRejected):
+                    if not await self._read_until_end(buffered_only=True):
+                        raise
         except asyncio.CancelledError:
             raise
-        except AuthRejected:
+        except TimeoutError:
+            return await self._mid_turn_close(WsClosed("cancel not answered"))
+        except AuthRejected as exc:
+            if isinstance(exc, LoginRevoked):
+                return await self._mid_turn_close(exc)
             return await self._interrupted()
-        except WsClosed:
-            err("connection lost")
-            await self._drop()
+        except WsClosed as exc:
+            return await self._mid_turn_close(exc)
         except WsError as exc:
             err(str(exc))
+        self._absorb(self._client)  # a revoked close that landed with the answer ends the run
+        return await self._revoked() if self._revoked_seen else None
+
+    async def _on_auth_close(self, exc: BaseException) -> int | None:
+        """Contract v1.2 closes: an exit status ends the run, None means reconnect."""
+        close = getattr(exc, "close", None)
+        if close is not None:
+            self._handle_close(*close)
+        if self._revoked_seen:
+            return await self._revoked()
+        if isinstance(exc, TokenExpired):
+            self._expiries += 1
+            if self._expiries >= 2:  # one refresh per close; keep the refresh token
+                await self._drop()
+                err(_REJECTED)
+                return Exit.AUTH
+            self.access.invalidate()
+            self._after_expiry = True
+            return None
+        if self._unavailable >= len(_BACKOFF):
+            await self._drop()
+            err(_UNAVAILABLE)
+            return Exit.BACKEND
+        await asyncio.sleep(_BACKOFF[self._unavailable])
+        self._unavailable += 1
         return None
+
+    async def _revoked(self, message: str | None = None) -> int:
+        """The stored login is dead: no retry, no refresh, no inline login. Exit to `coco login`.
+
+        The hint and the credential delete happen once, in `_finish`, on every exit path.
+        """
+        self._revoked_seen = True
+        if message is not None:
+            self._revoked_message = message
+        self._resume = None
+        try:
+            await self._drop()
+        except asyncio.CancelledError:  # Ctrl-C during teardown: the run is ending at AUTH anyway
+            pass
+        return Exit.AUTH
 
     async def _interrupted(self) -> int | None:
         self.access.invalidate()
@@ -281,8 +495,7 @@ class Repl:
             err(_REJECTED)
             return Exit.AUTH
         except InvalidGrant:
-            err(_EXPIRED)
-            return Exit.AUTH
+            return await self._revoked(_EXPIRED)
         except AuthError as exc:
             err(str(exc))
             return Exit.AUTH
@@ -293,11 +506,13 @@ class Repl:
         return None
 
     async def _read_until_end(
-        self, *, resume_pending: bool = False, mid_turn: bool = False
-    ) -> None:
+        self, *, resume_pending: bool = False, buffered_only: bool = False
+    ) -> bool:
+        """Render frames to the turn's end; True when it ended, False when `buffered_only` ran dry."""
         while True:
+            if buffered_only and not self._client.buffered():
+                return False
             frame = await self._client.recv()
-            self._got_frame = True
             if resume_pending:
                 resume_pending = False
                 message = frame.get("message")
@@ -306,11 +521,10 @@ class Repl:
                     and isinstance(message, str)
                     and _rejected_resume(message)
                 ):
-                    if mid_turn:
-                        err("request interrupted; resend")
-                        return
                     continue
             kind = frame.get("type")
+            if _is_side_effect(kind):
+                self._side_effect = True
             if kind == "token":
                 content = frame.get("content")
                 if isinstance(content, str):
@@ -339,7 +553,7 @@ class Repl:
                 if isinstance(conversation_id, str):
                     self.conversation_id = conversation_id
                 self._announce()
-                return
+                return True
             if kind == "error":
                 message = frame.get("message")
                 line = "error: " + (message if isinstance(message, str) else "")
@@ -347,12 +561,15 @@ class Repl:
                 if code is not None:
                     line += f" ({code})"
                 err(line)
-                return
+                return True
             if kind == "cancelled":
                 self._owed = self.conversation_id  # server may still emit that turn's complete
                 self._owed_first = self.conversation_id is None
                 out("cancelled")
-                return
+                return True
+            if isinstance(kind, str) and kind in _BOOTSTRAP_CARDS and not frame.get("conversationId"):
+                out(f"{kind}: review in the web app: {self._card_url(frame)}")  # not this turn's
+                continue
             if isinstance(kind, str) and kind in cards.HANDLERS:
                 await self._card(kind, frame)
                 continue
@@ -380,6 +597,7 @@ class Repl:
         return line
 
     async def _card(self, kind: str, frame: dict) -> None:
+        """Answer one card the user is shown; a failed send is an ordinary mid-turn close."""
         if self._cancelling:
             return
         state = self._turn_state
@@ -392,7 +610,7 @@ class Repl:
                 out(f"approval needs an interactive terminal; rejected. open in web: "
                     f"{self._card_url(frame)}")
         try:
-            replies = await asyncio.to_thread(cards.HANDLERS[kind], frame, ask, state)
+            replies = await self._on_thread(lambda: cards.HANDLERS[kind](frame, ask, state))
         except cards.Abort:
             self._cancelling = True
             await self._client.send(cancel_frame())
@@ -403,11 +621,7 @@ class Repl:
             self._link(kind, frame)
             return
         for reply in replies:
-            try:
-                await self._client.send(reply)
-            except WsClosed:
-                err("connection lost while answering; the card may be asked again")
-                raise
+            await self._client.send(reply)  # WsClosed lands in _turn -> _mid_turn_close
             state.answered.add(cards.reply_id(reply))
             state.pending.pop(cards.reply_id(reply), None)
         self._report("working")
@@ -437,10 +651,7 @@ class Repl:
             return
         try:
             item = files.upload(self.access.app, self.access.get(), path)
-        except files.AttachError as exc:
-            err(f"cannot attach: {exc}")
-            return
-        except (AuthError, ApiError) as exc:
+        except (files.AttachError, AuthError, ApiError) as exc:
             err(f"cannot attach: {exc}")
             return
         self.attachments.append(item)
@@ -481,4 +692,7 @@ class Repl:
         client = self._client
         self._client = None
         if client is not None:
-            await client.close()
+            try:
+                await client.close()
+            finally:
+                self._absorb(client)

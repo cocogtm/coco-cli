@@ -139,6 +139,7 @@ def test_queue_kept_when_chat_send_fails(cfg_home) -> None:
     class Stub:
         closed = False
         session_token = None
+        first_close = None
 
         async def send(self, _frame: dict) -> None:
             raise WsClosed("gone")
@@ -151,6 +152,9 @@ def test_queue_kept_when_chat_send_fails(cfg_home) -> None:
     repl._client = Stub()  # type: ignore[assignment]
 
     class NoAuth:
+        def seconds_left(self) -> float:
+            return 3600.0
+
         def get(self) -> str:
             raise AuthError("stop")
 

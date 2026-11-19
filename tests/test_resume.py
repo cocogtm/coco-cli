@@ -54,48 +54,34 @@ def test_resume_after_idle_close(fake_ws, fake_api, cfg_home, capsys) -> None:
     assert "session expired" not in blob.lower()
 
 
-def test_resume_mid_turn_does_not_resend_chat(fake_ws, fake_api, cfg_home, capsys) -> None:
+def test_mid_turn_close_sends_no_resume_and_next_chat_uses_the_fresh_session(
+    fake_ws, fake_api, cfg_home, capsys
+) -> None:
     save(fake_ws.url, {"refreshToken": "coco_cli_RT"})
+    state = {"chat": 0}
 
     async def on_chat(ws, _frame: dict) -> None:
-        await ws.send(json.dumps({"type": "token", "content": "hi ", "seq": 1}))
-        await ws.close(1012)
-
-    async def on_resume(ws, _frame: dict) -> None:
-        await ws.send(json.dumps({"type": "token", "content": "there", "seq": 2}))
-        await ws.send(
-            json.dumps(
-                {
-                    "type": "complete",
-                    "conversationId": "C1",
-                    "message": "hi there",
-                    "seq": 3,
-                }
-            )
-        )
+        state["chat"] += 1
+        if state["chat"] == 1:
+            await ws.send(json.dumps({"type": "token", "content": "hi ", "seq": 1}))
+            await ws.close(1012)
+            return
+        await ws.send(json.dumps({"type": "complete", "conversationId": "C1", "message": "second", "seq": 1}))
 
     fake_ws.on_chat = on_chat
-    fake_ws.on_resume = on_resume
-    lines = iter(["hello", "/quit"])
+    lines = iter(["hello", "again", "/quit"])
     code = Repl(
         fake_ws.url,
         read_line=lambda _prompt: next(lines),
         access=AccessToken(fake_api.url, "coco_cli_RT"),
     ).run()
     assert code == 0
-    assert "hi there" in capsys.readouterr().out
-    chats = [
-        frame
-        for conn in fake_ws.conns
-        for frame in conn["frames"]
-        if frame.get("type") == "chat"
-    ]
-    assert len(chats) == 1
-    assert fake_ws.conns[1]["frames"][0] == {
-        "type": "resume",
-        "session_token": "S1",
-        "last_seq": 1,
-    }
+    captured = capsys.readouterr()
+    assert "request interrupted; resend" in captured.err
+    assert "second" in captured.out
+    frames = [f["type"] for c in fake_ws.conns for f in c["frames"]]
+    assert "resume" not in frames
+    assert [f["type"] for f in fake_ws.conns[1]["frames"]] == ["session_ready", "chat"]
 
 
 def test_close_before_any_frame_never_resends(fake_ws, fake_api, cfg_home, capsys) -> None:
