@@ -155,6 +155,8 @@ class Repl:
                     if status is not None:
                         code = status
                         break
+                if code == Exit.OK:  # a revoked close that landed with the last answer
+                    code = runner.run(self._revoke_check()) or code
             finally:
                 herdr.release()
                 client = self._client
@@ -308,10 +310,7 @@ class Repl:
                 self.access.invalidate()
                 await self._client.close()
             except InvalidGrant:
-                if self._after_expiry:  # refresh rejected after a 4401: the login is revoked
-                    return await self._revoked()
-                err(_EXPIRED)
-                return Exit.AUTH
+                return await self._revoked(_REVOKED if self._after_expiry else _EXPIRED)
             except AuthError as exc:
                 err(str(exc))
                 return Exit.AUTH
@@ -323,15 +322,31 @@ class Repl:
                 return _exit_for(exc)
 
     async def _on_cancel(self) -> int | None:
+        status = await self._cancel_turn()
+        return status if status is not None else await self._revoke_check()
+
+    async def _revoke_check(self) -> int | None:
+        """The one exit check: a revoked close already on the socket ends the run at `coco login`."""
+        client = self._client
+        pending = None if client is None else client.close_error()
+        if isinstance(pending, LoginRevoked):  # other closes: _open handles them next turn
+            return await self._on_auth_close(pending)
+        return None
+
+    async def _cancel_turn(self) -> int | None:
         client = self._client
         if client is None:
             return await self._mid_turn_close(WsClosed("connection closed"))
         try:
-            # frames already received come first: a buffered `complete` must survive a failed cancel write
+            # whole messages already received come first, before and after the cancel attempt
             if not await self._read_until_end(buffered_only=True):
-                if not client.closed:
-                    await client.send(cancel_frame())
-                await self._read_until_end()  # a closed socket still yields frames it buffered
+                try:
+                    if not client.closed:
+                        await client.send(cancel_frame())
+                    await self._read_until_end()
+                except (WsClosed, AuthRejected):
+                    if not await self._read_until_end(buffered_only=True):
+                        raise
         except asyncio.CancelledError:
             raise
         except AuthRejected as exc:
@@ -342,10 +357,6 @@ class Repl:
             return await self._mid_turn_close(exc)
         except WsError as exc:
             err(str(exc))
-            return None
-        pending = client.close_error()  # the answer may have arrived on an already revoked socket
-        if isinstance(pending, LoginRevoked):
-            return await self._on_auth_close(pending)  # other closes: _open handles them next turn
         return None
 
     async def _on_auth_close(self, exc: BaseException) -> int | None:
@@ -369,12 +380,12 @@ class Repl:
         self._unavailable += 1
         return None
 
-    async def _revoked(self) -> int | None:
+    async def _revoked(self, message: str = _REVOKED) -> int | None:
         """The stored login is dead: no retry, no refresh, no inline login. Exit to `coco login`."""
         await self._drop()
         self._resume = None
         creds.delete(self.app, only_if_refresh=self.access.refresh_token)  # never a newer login
-        err(_REVOKED)
+        err(message)
         return Exit.AUTH
 
     async def _interrupted(self) -> int | None:
@@ -387,8 +398,7 @@ class Repl:
             err(_REJECTED)
             return Exit.AUTH
         except InvalidGrant:
-            err(_EXPIRED)
-            return Exit.AUTH
+            return await self._revoked(_EXPIRED)
         except AuthError as exc:
             err(str(exc))
             return Exit.AUTH

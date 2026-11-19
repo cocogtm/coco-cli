@@ -110,6 +110,8 @@ class WsClient:
         self.session_token: str | None = None
         self.last_seq = 0
         self._ws = None
+        self._inbox: asyncio.Queue = asyncio.Queue(maxsize=16)  # whole messages, or the end
+        self._pump_task: asyncio.Task | None = None
 
     @property
     def closed(self) -> bool:
@@ -146,6 +148,7 @@ class WsClient:
         except (OSError, InvalidHandshake):
             self._ws = None
             raise WsError("connection failed") from None
+        self._pump_task = asyncio.create_task(self._pump(self._ws))
         try:
             if resume is not None:
                 # Reconnect: resume goes first and the server replays; no `session` reply.
@@ -180,14 +183,26 @@ class WsClient:
         except ConnectionClosed as exc:
             self._raise_closed(exc)
 
+    async def _pump(self, ws) -> None:
+        """Move whole messages to the inbox, so `buffered` never counts a partial fragment."""
+        while True:
+            try:
+                item = await ws.recv()
+            except Exception as exc:  # noqa: BLE001 - the reader sees it as the end
+                item = exc
+            await self._inbox.put(item)
+            if isinstance(item, Exception):
+                return
+
     async def recv(self) -> dict:
-        ws = self._ws
-        if ws is None:
+        if self._ws is None:
             raise WsError("connection failed")
-        try:
-            message = await ws.recv()
-        except ConnectionClosed as exc:
-            self._raise_closed(exc)
+        message = await self._inbox.get()
+        if isinstance(message, Exception):
+            self._inbox.put_nowait(message)  # the end stays the end for every later read
+            if isinstance(message, ConnectionClosed):
+                self._raise_closed(message)
+            raise WsError("connection failed")
         if not isinstance(message, str):
             raise WsProtocolError("protocol error")
         try:
@@ -200,14 +215,15 @@ class WsClient:
         return frame
 
     def buffered(self) -> bool:
-        """True while a received frame is waiting for `recv` (reads never block)."""
-        ws = self._ws
-        # ponytail: websockets' internal frame queue; no public peek (pinned 16.x)
-        return ws is not None and len(ws.recv_messages.frames) > 0
+        """True while a whole message (or the close) is waiting: `recv` then never blocks."""
+        return not self._inbox.empty()
 
     async def close(self) -> None:
         ws = self._ws
         self._ws = None
+        pump, self._pump_task = self._pump_task, None
+        if pump is not None:
+            pump.cancel()
         if ws is None:
             return
         try:
