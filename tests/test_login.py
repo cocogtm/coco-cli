@@ -55,7 +55,7 @@ def test_login_rejects_bad_state_then_stores_refresh_token(fake_api, cfg_home) -
                 right_status, right_body = callback(state)
                 seen["right"] = right_status
                 seen["body"] = right_body
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 seen["error"] = exc
 
         thread = threading.Thread(target=worker, daemon=True)
