@@ -266,3 +266,24 @@ def test_refresh_failure_on_resend_after_expiry_is_auth(fake_ws, fake_api, cfg_h
     fake_api.handlers["/api/auth/cli/refresh"] = refresh
     save(fake_ws.url, {"refreshToken": "coco_cli_RT"})
     assert _run(fake_ws, fake_api, ["hello", "again"]) == Exit.AUTH
+
+
+@pytest.mark.parametrize(
+    ("code", "reason"), [(4401, _EXPIRED), (1011, _UNAVAILABLE), (1001, "going away")]
+)
+def test_replayed_session_event_before_close_is_not_acceptance(
+    fake_ws, fake_api, cfg_home, capsys, code, reason
+) -> None:
+    """A replayed balance_update does not prove the server took the chat: resend, never resume."""
+
+    async def on_chat(ws, _frame: dict) -> None:
+        await ws.send(json.dumps({"type": "balance_update", "balance": 5, "seq": 1}))
+        await ws.close(code, reason)
+
+    fake_ws.on_chat = on_chat
+    fake_ws.on_resume = _finish
+    save(fake_ws.url, {"refreshToken": "coco_cli_RT"})
+    assert _run(fake_ws, fake_api, ["hello", "/quit"]) == 0
+    assert len(_chats(fake_ws)) == 1
+    assert "resend" in capsys.readouterr().err
+    assert "resume" not in [f.get("type") for c in fake_ws.conns for f in c["frames"]]

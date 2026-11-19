@@ -53,6 +53,14 @@ _LINK_KINDS = frozenset(
 )
 
 
+# Frames that exist only because the server took the chat. Session-level events
+# (balance_update, container_session, ...) can be replayed from an earlier turn.
+_TURN_KINDS = frozenset(
+    {"token", "tool_start", "tool_progress", "tool_result", "assistant_status",
+     "complete", "error", "cancelled"}
+) | _BLOCKED_KINDS | _LINK_KINDS
+
+
 def _exit_for(exc: BaseException) -> int:
     if isinstance(exc, (WsTimeout, ApiTimeout)):
         return Exit.TIMEOUT
@@ -360,7 +368,6 @@ class Repl:
     ) -> None:
         while True:
             frame = await self._client.recv()
-            self._got_frame = True
             if resume_pending:
                 resume_pending = False
                 message = frame.get("message")
@@ -374,6 +381,8 @@ class Repl:
                         return
                     continue
             kind = frame.get("type")
+            if kind in _TURN_KINDS:
+                self._got_frame = True
             if kind == "token":
                 content = frame.get("content")
                 if isinstance(content, str):
