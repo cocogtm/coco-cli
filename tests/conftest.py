@@ -112,9 +112,10 @@ class _FakeWs:
         self.valid_tokens = None
         self.on_chat = None
         self.on_resume = None
+        self.on_cancel = None
         self.expire_resume = False
         self.close_code = 4401
-        self.close_reason = "Token expired"
+        self.close_reason = ""  # a legacy server closes 4401 with no reason
         self.fail_connects = 0
 
 
@@ -193,6 +194,11 @@ def fake_ws():
                             json.dumps({"type": "error", "message": "session expired"})
                         )
                     hook = api.on_resume
+                    if hook is not None:
+                        await hook(ws, frame)
+                    continue
+                if frame.get("type") == "cancel":
+                    hook = api.on_cancel
                     if hook is not None:
                         await hook(ws, frame)
                     continue

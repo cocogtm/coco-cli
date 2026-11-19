@@ -54,7 +54,7 @@ def test_resume_after_idle_close(fake_ws, fake_api, cfg_home, capsys) -> None:
     assert "session expired" not in blob.lower()
 
 
-def test_resume_mid_turn_does_not_resend_chat(fake_ws, fake_api, cfg_home, capsys) -> None:
+def test_mid_turn_close_reports_interrupted_never_resends_or_renders_replay(fake_ws, fake_api, cfg_home, capsys) -> None:
     save(fake_ws.url, {"refreshToken": "coco_cli_RT"})
 
     async def on_chat(ws, _frame: dict) -> None:
@@ -83,7 +83,9 @@ def test_resume_mid_turn_does_not_resend_chat(fake_ws, fake_api, cfg_home, capsy
         access=AccessToken(fake_api.url, "coco_cli_RT"),
     ).run()
     assert code == 0
-    assert "hi there" in capsys.readouterr().out
+    captured = capsys.readouterr()
+    assert "there" not in captured.out
+    assert "request interrupted; resend" in captured.err
     chats = [
         frame
         for conn in fake_ws.conns
