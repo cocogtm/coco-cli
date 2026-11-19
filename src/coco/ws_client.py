@@ -36,8 +36,14 @@ def build_ws_url(app: str) -> str:
     return base + "/ws"
 
 
-def chat_frame(message: str, conversation_id: str | None = None, start_new: bool = False) -> dict:
-    frame: dict = {"type": "chat", "message": message}
+def chat_frame(
+    message: str,
+    conversation_id: str | None = None,
+    start_new: bool = False,
+    **extra: object,
+) -> dict:
+    """`extra` carries optional contract fields (autonomyMode, attachments, ...)."""
+    frame: dict = {"type": "chat", "message": message, **extra}
     if conversation_id:
         frame["conversationId"] = conversation_id
     if start_new:
@@ -49,8 +55,11 @@ def cancel_frame() -> dict:
     return {"type": "cancel", "reason": "user_stop"}
 
 
-def resume_frame(session_token: str, last_seq: int) -> dict:
-    return {"type": "resume", "session_token": session_token, "last_seq": int(last_seq)}
+def resume_frame(session_token: str, last_seq: int, new_chat: bool = False) -> dict:
+    frame = {"type": "resume", "session_token": session_token, "last_seq": int(last_seq)}
+    if new_chat:
+        frame["newChat"] = True
+    return frame
 
 
 class WsClient:
@@ -69,7 +78,9 @@ class WsClient:
             return True
         return ws.state.name != "OPEN"
 
-    async def connect(self) -> None:
+    async def connect(
+        self, resume: tuple[str, int] | None = None, new_chat: bool = False
+    ) -> None:
         token = self.access.get()
         url = build_ws_url(self.app)
         try:
@@ -88,6 +99,12 @@ class WsClient:
             self._ws = None
             raise WsError("connection failed") from None
         try:
+            if resume is not None:
+                # Reconnect: resume goes first and the server replays; no `session` reply.
+                self.session_token, self.last_seq = resume
+                await self.send(resume_frame(resume[0], resume[1], new_chat))
+                return
+            await self.send({"type": "session_ready", **({"newChat": True} if new_chat else {})})
             async with asyncio.timeout(15):
                 while True:
                     frame = await self.recv()
@@ -147,7 +164,8 @@ class WsClient:
             self.last_seq = seq
         kind = frame.get("type")
         if kind == "session":
-            token = frame.get("token")
+            # the backend sends `token`; contract v1 names it `session_token`
+            token = frame.get("session_token", frame.get("token"))
             if isinstance(token, str):
                 self.session_token = token
             self.last_seq = 0

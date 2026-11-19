@@ -44,7 +44,8 @@ def logout(app: str, *, out=print, err=print) -> int:
             token = _access_token(app, entry)
             authapi.revoke(app, str(login_id), token)
         except (authapi.AuthError, authapi.ApiError) as exc:
-            err("server-side revoke failed: " + authapi.mask(str(exc)))
+            if "not_found" not in str(exc):  # 404 not_found: already gone
+                err("server-side revoke failed: " + authapi.mask(str(exc)))
     creds.delete(app)
     out("signed out")
     return Exit.OK

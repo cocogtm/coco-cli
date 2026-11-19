@@ -60,17 +60,22 @@ class _Handler(BaseHTTPRequestHandler):
         codes = query.get("code", [])
         states = query.get("state", [])
         if len(codes) != 1 or len(states) != 1 or codes[0] == "":
-            self._send(400, "bad callback", "text/plain; charset=utf-8")
+            self._send(404, "not found", "text/plain; charset=utf-8")
             return
         try:
             matched = hmac.compare_digest(states[0], self.server.expected_state)
         except (TypeError, ValueError):
             matched = False
         if not matched:
-            self._send(400, "bad callback", "text/plain; charset=utf-8")
+            self._send(404, "not found", "text/plain; charset=utf-8")
             return
         self._send(200, _PAGE, "text/html; charset=utf-8")
         self.server.code = codes[0]
+
+    def _not_found(self) -> None:
+        self._send(404, "not found", "text/plain; charset=utf-8")
+
+    do_POST = do_PUT = do_DELETE = do_PATCH = do_HEAD = do_OPTIONS = _not_found
 
     def _send(self, status: int, body: str, content_type: str) -> None:
         payload = body.encode("utf-8")

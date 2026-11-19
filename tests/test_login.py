@@ -51,6 +51,13 @@ def test_login_rejects_bad_state_then_stores_refresh_token(fake_api, cfg_home) -
             try:
                 wrong_status, _body = callback("WRONG")
                 seen["wrong"] = wrong_status
+                post = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/callback?code=C&state={state}", data=b"x"
+                )
+                try:
+                    urllib.request.urlopen(post, timeout=8)
+                except urllib.error.HTTPError as post_err:
+                    seen["post"] = post_err.code
                 seen["creds_after_wrong"] = load(app)
                 right_status, right_body = callback(state)
                 seen["right"] = right_status
@@ -67,7 +74,8 @@ def test_login_rejects_bad_state_then_stores_refresh_token(fake_api, cfg_home) -
     seen["thread"].join(timeout=8)
     assert seen.get("error") is None
 
-    assert seen["wrong"] == 400
+    assert seen["wrong"] == 404
+    assert seen["post"] == 404
     assert seen["creds_after_wrong"] is None
     assert seen["right"] == 200
     assert seen["headers"]["Cache-Control"] == "no-store"
@@ -125,20 +133,36 @@ def test_logout_revokes_before_delete_and_deletes_file_even_when_revoke_fails(fa
     save(app, entry)
     fake_api.handlers["/api/auth/cli/logins/{login_id}/revoke"] = lambda _request: (
         500,
-        {"error": "no"},
+        {"detail": "server_error"},
     )
     errors: list[str] = []
     assert logout(app, err=errors.append) == 0
     assert load(app) is None
     assert any("revoke failed" in line for line in errors)
 
+    save(app, entry)
+    fake_api.handlers["/api/auth/cli/logins/{login_id}/revoke"] = lambda _request: (
+        404,
+        {"detail": "not_found"},
+    )
+    errors = []
+    assert logout(app, err=errors.append) == 0
+    assert load(app) is None
+    assert errors == []
+
 
 def test_invalid_grant_means_relogin_exit_2(fake_api, cfg_home) -> None:
     app = fake_api.url
     save(app, {"refreshToken": "coco_cli_abc", "loginId": "L1", "name": "ada"})
-    fake_api.handlers["/api/auth/cli/refresh"] = lambda _req: (401, {"error": "invalid_grant"})
+    fake_api.handlers["/api/auth/cli/refresh"] = lambda _req: (401, {"detail": "invalid_grant"})
     errors: list[str] = []
     assert whoami(app, err=errors.append) == 2
     assert errors == ["Your CLI login expired or was revoked. Run `coco login`."]
     refreshes = [r for r in fake_api.requests if r["path"] == "/api/auth/cli/refresh"]
     assert len(refreshes) == 1
+
+
+def test_token_exchange_invalid_grant_is_auth_exit(fake_api, cfg_home) -> None:
+    fake_api.handlers["/api/auth/cli/token"] = lambda _req: (400, {"detail": "invalid_grant"})
+    assert login(fake_api.url, no_browser=True, prompt=lambda _p: "C", out=lambda _m: None) == 2
+    assert load(fake_api.url) is None

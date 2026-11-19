@@ -104,6 +104,7 @@ class _FakeWs:
         self.conns: list[dict] = []
         self.valid_tokens = None
         self.on_chat = None
+        self.expire_resume = False
 
 
 @pytest.fixture
@@ -121,6 +122,7 @@ def fake_ws():
     loop = asyncio.new_event_loop()
     ready = threading.Event()
     stop = asyncio.Event()
+    live: set = set()
 
     def bearer(items: list[str]) -> str | None:
         prefix = "coco.token."
@@ -139,6 +141,13 @@ def fake_ws():
         return subprotocols[0] if subprotocols else None
 
     async def handler(ws) -> None:
+        live.add(ws)
+        try:
+            await _handle(ws)
+        finally:
+            live.discard(ws)
+
+    async def _handle(ws) -> None:
         items: list[str] = []
         request = ws.request
         if request is not None:
@@ -151,7 +160,6 @@ def fake_ws():
         if allowed is not None and token not in allowed:
             await ws.close(4401)
             return
-        await ws.send(json.dumps({"type": "session", "token": "S1"}))
         try:
             async for raw in ws:
                 if not isinstance(raw, str):
@@ -163,6 +171,16 @@ def fake_ws():
                 if not isinstance(frame, dict):
                     continue
                 record["frames"].append(frame)
+                if frame.get("type") == "session_ready":
+                    # the real backend sends `token` here
+                    await ws.send(json.dumps({"type": "session", "token": "S1"}))
+                    continue
+                if frame.get("type") == "resume":
+                    if api.expire_resume:
+                        await ws.send(
+                            json.dumps({"type": "error", "message": "session expired"})
+                        )
+                    continue
                 if frame.get("type") != "chat":
                     continue
                 hook = api.on_chat
@@ -208,6 +226,19 @@ def fake_ws():
         finally:
             loop.close()
 
+    def close_all() -> None:
+        async def _close() -> None:
+            for ws in list(live):
+                ws.close_timeout = 0.2
+                try:
+                    await ws.close(1000)
+                except Exception:  # noqa: BLE001, S112
+                    continue
+
+        future = asyncio.run_coroutine_threadsafe(_close(), loop)
+        future.result(timeout=5)
+
+    api.close_all = close_all
     thread = threading.Thread(target=run, daemon=True)
     thread.start()
     try:

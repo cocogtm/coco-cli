@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import urllib.parse
 
-from coco import creds
+from coco import creds, herdr
 from coco.authapi import AccessToken, ApiError, AuthError, InvalidGrant
 from coco.config import Exit
 from coco.output import err, notice, out
@@ -23,6 +23,10 @@ _EXPIRED = "Your CLI login expired or was revoked. Run `coco login`."
 _REJECTED = "authentication rejected; run `coco login`"
 
 
+class SessionExpired(Exception):
+    """The server rejected a resume frame before this attempt read anything else."""
+
+
 class Repl:
     def __init__(self, app: str, *, conversation=None, read_line=input, access=None) -> None:
         self.app = app
@@ -32,6 +36,11 @@ class Repl:
         self._started = False
         self._client: WsClient | None = None
         self._seen_complete = False
+        self._resume: tuple[str, int] | None = None
+        self._resume_sent = False
+        self._new_chat = False
+        self._reported: str | None = None
+        self._got_frame = False
 
     def run(self) -> int:
         entry = creds.load(self.app)
@@ -46,6 +55,7 @@ class Repl:
             try:
                 while True:
                     try:
+                        self._report("idle")
                         line = self.read_line("> ")
                     except (KeyboardInterrupt, EOFError):
                         out("")
@@ -69,6 +79,7 @@ class Repl:
                         self._started = True
                         continue
                     try:
+                        self._report("working")
                         status = runner.run(self._turn(text))
                     except KeyboardInterrupt:
                         break
@@ -76,6 +87,7 @@ class Repl:
                         code = status
                         break
             finally:
+                herdr.release()
                 client = self._client
                 self._client = None
                 if client is not None:
@@ -86,36 +98,75 @@ class Repl:
         return code
 
     async def _turn(self, text: str) -> int | None:
-        try:
-            status = await self._open()
-        except asyncio.CancelledError:
+        frame = self._chat_frame(text)
+        self._new_chat = bool(frame.get("startNew"))
+        for _attempt in range(3):
+            self._got_frame = False
+            try:
+                status = await self._open()
+            except asyncio.CancelledError:
+                return None
+            if status is not None:
+                return status
+            resume_sent = self._resume_sent
+            self._resume_sent = False
+            try:
+                await self._client.send(frame)
+                await self._read_until_end(resume_pending=resume_sent)
+            except asyncio.CancelledError:
+                return await self._on_cancel()
+            except AuthRejected:
+                return await self._interrupted()
+            except SessionExpired:
+                await self._drop()
+                self._resume = None
+                continue
+            except WsClosed:
+                if self._got_frame:
+                    err("connection lost")
+                    await self._drop()
+                    return None
+                client = self._client
+                if client is not None and isinstance(client.session_token, str):
+                    self._resume = (client.session_token, client.last_seq)
+                else:
+                    self._resume = None
+                await self._drop()
+                continue
+            except WsError as exc:
+                err(str(exc))
+                return Exit.BACKEND
             return None
-        if status is not None:
-            return status
-        try:
-            await self._client.send(self._chat_frame(text))
-            await self._read_until_end()
-        except asyncio.CancelledError:
-            return await self._on_cancel()
-        except AuthRejected:
-            return await self._interrupted()
-        except WsClosed:
-            err("connection lost")
-            await self._drop()
-            return None
-        except WsError as exc:
-            err(str(exc))
-            return Exit.BACKEND
+        err("connection lost")
+        await self._drop()
         return None
 
+    def _report(self, state: str) -> None:
+        if state == self._reported:
+            return
+        self._reported = state
+        herdr.report(state)
+
     async def _open(self) -> int | None:
-        if self._client is not None and not self._client.closed:
+        client = self._client
+        if client is not None and not client.closed:
             return None
+        if (
+            client is not None
+            and client.closed
+            and self._resume is None
+            and isinstance(client.session_token, str)
+        ):
+            self._resume = (client.session_token, client.last_seq)
         self._client = WsClient(self.app, self.access)
+        resume = self._resume
+        self._resume = None
+        new_chat = self._new_chat
         attempt = 0
         while True:
             try:
-                await self._client.connect()
+                await self._client.connect(resume=resume, new_chat=new_chat)
+                self._resume_sent = resume is not None
                 return None
             except AuthRejected:
                 attempt += 1
@@ -173,10 +224,20 @@ class Repl:
         err("request interrupted; resend")
         return None
 
-    async def _read_until_end(self) -> None:
+    async def _read_until_end(self, *, resume_pending: bool = False) -> None:
         streamed = False
         while True:
             frame = await self._client.recv()
+            self._got_frame = True
+            if resume_pending:
+                resume_pending = False
+                message = frame.get("message")
+                if (
+                    frame.get("type") == "error"
+                    and isinstance(message, str)
+                    and "session expired" in message.lower()
+                ):
+                    raise SessionExpired()
             kind = frame.get("type")
             if kind == "token":
                 content = frame.get("content")

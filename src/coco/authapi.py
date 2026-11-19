@@ -31,12 +31,22 @@ def mask(text: str) -> str:
     return _SECRET.sub("coco_cli_***", text)
 
 
-def _is_invalid_grant(err: urllib.error.HTTPError) -> bool:
+_CODE = re.compile(r"[a-z][a-z0-9_]{0,63}")
+
+
+def _error_code(err: urllib.error.HTTPError) -> str | None:
+    """Error code from `{"detail": "<code>"}`; the old `code`/`error` keys are still read."""
     try:
         body = json.loads(err.read())
     except (ValueError, OSError):
-        return False
-    return isinstance(body, dict) and "invalid_grant" in (body.get("code"), body.get("error"))
+        return None
+    if not isinstance(body, dict):
+        return None
+    for key in ("detail", "code", "error"):
+        value = body.get(key)
+        if isinstance(value, str) and _CODE.fullmatch(value):
+            return value
+    return None
 
 
 def _join(app: str, path: str) -> str:
@@ -62,13 +72,13 @@ def _post_json(
         with urllib.request.urlopen(request, timeout=10) as response:
             raw = response.read()
     except urllib.error.HTTPError as err:
-        grant = err.code == 401 and _is_invalid_grant(err)
+        code = _error_code(err)
         err.close()
-        if grant:
+        if code == "invalid_grant" and err.code in (400, 401):
             raise InvalidGrant(err.code) from None
         if err.code in (401, 403):
             raise AuthError(err.code) from None
-        raise ApiError(f"HTTP {err.code}") from None
+        raise ApiError(f"HTTP {err.code}" + (f" {code}" if code else "")) from None
     except urllib.error.URLError:
         raise ApiError("request failed") from None
     except TimeoutError:
