@@ -1,4 +1,4 @@
-"""Read commands for strategies, tasks and chats."""
+"""Read and write commands for strategies, tasks and chats."""
 
 from __future__ import annotations
 
@@ -12,6 +12,15 @@ from coco.output import err, out
 
 _EXPIRED = "Your CLI login expired or was revoked. Run `coco login`."
 _COUNTS = ("runs", "events", "pendingApprovals")
+_YES = "--yes: skipping confirmation"
+_WRITES = {
+    ("strategies", "pause"),
+    ("strategies", "resume"),
+    ("strategies", "run"),
+    ("tasks", "create"),
+    ("tasks", "execute"),
+    ("chats", "delete"),
+}
 
 
 def run(app: str, args, *, access=None) -> int:
@@ -22,8 +31,13 @@ def run(app: str, args, *, access=None) -> int:
             err("not signed in")
             return Exit.AUTH
         access = AccessToken(app, refresh)
+    writing = (args.cmd, args.sub) in _WRITES
+    if writing:
+        stopped = _confirm(args)
+        if stopped is not None:
+            return stopped
     try:
-        payload = _get(access, args)
+        payload = _mutate(access, args) if writing else _get(access, args)
     except AuthError:
         err(_EXPIRED)
         return Exit.AUTH
@@ -32,6 +46,8 @@ def run(app: str, args, *, access=None) -> int:
         return Exit.BACKEND
     if getattr(args, "json", False):
         out(json.dumps(payload, sort_keys=True, indent=2))
+    elif writing:
+        _wrote(args, payload)
     else:
         _human(args, payload)
     return Exit.OK
@@ -55,6 +71,132 @@ def _get(access: AccessToken, args):
             "GET", "/api/sessions/" + _quote(args.id) + "/messages", timeout=60
         )
     raise ApiError("unknown command")
+
+
+def _confirm(args) -> int | None:
+    if getattr(args, "yes", False):
+        if getattr(args, "json", False):
+            err(_YES)
+        else:
+            out(_YES)
+        return None
+    try:
+        answer = input(_prompt(args))
+    except EOFError:
+        err("confirmation required; pass --yes")
+        return Exit.BACKEND
+    if answer.strip().casefold() in {"y", "yes"}:
+        return None
+    out("cancelled")
+    return Exit.OK
+
+
+def _prompt(args) -> str:
+    cmd = args.cmd
+    sub = args.sub
+    if cmd == "strategies" and sub == "pause":
+        action, target = "pause strategy", args.id
+    elif cmd == "strategies" and sub == "resume":
+        action, target = "resume strategy", args.id
+    elif cmd == "strategies" and sub == "run":
+        action, target = "run strategy", args.id
+    elif cmd == "tasks" and sub == "create":
+        action, target = "create task", f"'{args.title}'"
+    elif cmd == "tasks" and sub == "execute":
+        action, target = "run task", args.ref
+    else:
+        action, target = "delete chat", args.id
+    return f"{action} {target}? [y/N] "
+
+
+def _mutate(access: AccessToken, args):
+    cmd = args.cmd
+    sub = args.sub
+    if cmd == "strategies" and sub == "pause":
+        return access.request(
+            "POST", "/api/strategies/" + _quote(args.id) + "/pause", _given(args)
+        )
+    if cmd == "strategies" and sub == "resume":
+        return access.request(
+            "POST", "/api/strategies/" + _quote(args.id) + "/resume", _note(args)
+        )
+    if cmd == "strategies" and sub == "run":
+        return access.request("POST", "/api/strategies/" + _quote(args.id) + "/run-now", {})
+    if cmd == "tasks" and sub == "create":
+        return access.request("POST", "/api/tasks", _task_body(args))
+    if cmd == "tasks" and sub == "execute":
+        return access.request("POST", "/api/tasks/by-ref/" + _quote(args.ref) + "/execute", {})
+    if cmd == "chats" and sub == "delete":
+        return access.request("DELETE", "/api/conversations/" + _quote(args.id))
+    raise ApiError("unknown command")
+
+
+def _given(args) -> dict:
+    body: dict = {}
+    reason = getattr(args, "reason", None)
+    note = getattr(args, "note", None)
+    if reason is not None:
+        body["reason"] = reason
+    if note is not None:
+        body["note"] = note
+    return body
+
+
+def _note(args) -> dict:
+    note = getattr(args, "note", None)
+    if note is None:
+        return {}
+    return {"note": note}
+
+
+def _task_body(args) -> dict:
+    body: dict = {"title": args.title}
+    description = getattr(args, "description", None)
+    urgency = getattr(args, "urgency", None)
+    due = getattr(args, "due", None)
+    if description is not None:
+        body["description"] = description
+    if urgency is not None:
+        body["urgency"] = urgency
+    if due is not None:
+        body["dueDate"] = due
+    return body
+
+
+def _wrote(args, payload) -> None:
+    cmd = args.cmd
+    sub = args.sub
+    if cmd == "strategies" and sub == "pause":
+        out(f"paused strategy {args.id}")
+        return
+    if cmd == "strategies" and sub == "resume":
+        out(f"resumed strategy {args.id}")
+        return
+    if cmd == "strategies" and sub == "run":
+        out(f"ran strategy {args.id}")
+        return
+    if cmd == "tasks" and sub == "create":
+        ref = _created_ref(payload)
+        out(f"created task {ref if ref is not None else args.title}")
+        return
+    if cmd == "tasks" and sub == "execute":
+        run_id = payload.get("runId") if isinstance(payload, dict) else None
+        label = run_id if isinstance(run_id, str) and run_id != "" else "-"
+        out(f"queued run {label}")
+        return
+    out(f"deleted chat {args.id}")
+
+
+def _created_ref(payload) -> str | None:
+    if not isinstance(payload, dict):
+        return None
+    task = payload.get("task")
+    if not isinstance(task, dict):
+        return None
+    ref = task.get("ref")
+    if isinstance(ref, str) and ref != "":
+        return ref
+    return None
 
 
 def _quote(value: str) -> str:

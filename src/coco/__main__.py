@@ -18,6 +18,12 @@ def _read_parser(parent, name: str):
     return parser
 
 
+def _write_parser(parent, name: str):
+    parser = _read_parser(parent, name)
+    parser.add_argument("--yes", action="store_true")
+    return parser
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="coco")
     parser.add_argument("--app", default=None)
@@ -45,6 +51,15 @@ def main(argv: list[str] | None = None) -> int:
     strategies_list.add_argument("--include-archived", action="store_true")
     strategies_show = _read_parser(strategies_sub, "show")
     strategies_show.add_argument("id")
+    strategies_pause = _write_parser(strategies_sub, "pause")
+    strategies_pause.add_argument("id")
+    strategies_pause.add_argument("--reason")
+    strategies_pause.add_argument("--note")
+    strategies_resume = _write_parser(strategies_sub, "resume")
+    strategies_resume.add_argument("id")
+    strategies_resume.add_argument("--note")
+    strategies_run = _write_parser(strategies_sub, "run")
+    strategies_run.add_argument("id")
 
     tasks = sub.add_parser("tasks")
     tasks_sub = tasks.add_subparsers(dest="sub")
@@ -57,6 +72,13 @@ def main(argv: list[str] | None = None) -> int:
     tasks_list.add_argument("--scheduled", action="store_true")
     tasks_show = _read_parser(tasks_sub, "show")
     tasks_show.add_argument("ref")
+    tasks_create = _write_parser(tasks_sub, "create")
+    tasks_create.add_argument("title")
+    tasks_create.add_argument("--description")
+    tasks_create.add_argument("--urgency")
+    tasks_create.add_argument("--due")
+    tasks_execute = _write_parser(tasks_sub, "execute")
+    tasks_execute.add_argument("ref")
 
     chats = sub.add_parser("chats")
     chats_sub = chats.add_subparsers(dest="sub")
@@ -65,6 +87,8 @@ def main(argv: list[str] | None = None) -> int:
     chats_list.add_argument("--offset", type=int)
     chats_show = _read_parser(chats_sub, "show")
     chats_show.add_argument("id")
+    chats_delete = _write_parser(chats_sub, "delete")
+    chats_delete.add_argument("id")
 
     args = parser.parse_args(argv)
     try:
