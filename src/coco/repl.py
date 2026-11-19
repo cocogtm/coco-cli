@@ -65,6 +65,7 @@ class Repl:
         self._turn_state = cards.Turn()
         self._cancelling = False
         self._owed: str | None = None
+        self._owed_first = False  # cancelled turn whose conversation id was not known yet
         self.mode: str | None = None
         self.attachments: list[dict] = []
 
@@ -321,6 +322,9 @@ class Repl:
                 if self._owed is not None and done == self._owed and done != self.conversation_id:
                     self._owed = None  # late complete of a cancelled turn on another conversation
                     continue
+                if self._owed_first and self.conversation_id and done != self.conversation_id:
+                    self._owed_first = False  # ponytail: no id to match; assumes the first foreign complete
+                    continue
                 if done == self._owed:
                     self._owed = None
                 message = frame.get("message")
@@ -343,6 +347,7 @@ class Repl:
                 return
             if kind == "cancelled":
                 self._owed = self.conversation_id  # server may still emit that turn's complete
+                self._owed_first = self.conversation_id is None
                 out("cancelled")
                 return
             if isinstance(kind, str) and kind in cards.HANDLERS:
@@ -357,11 +362,11 @@ class Repl:
             else:
                 self._link(kind, frame)
 
-    def _ask(self, state: cards.Turn, prompt: str) -> str:
+    def _ask(self, state: cards.Turn, prompt: str, gone: list | None = None) -> str:
         # ponytail: a reader thread already blocked in input() after Ctrl-C can still swallow one
         # line of the next prompt; upgrade path is loop.add_reader / a cancellable reader.
         def stale() -> bool:
-            return self._cancelling or state is not self._turn_state
+            return self._cancelling or state is not self._turn_state or bool(gone)
 
         if stale():
             raise cards.Abort
@@ -375,7 +380,8 @@ class Repl:
         if self._cancelling:
             return
         state = self._turn_state
-        ask = lambda prompt: self._ask(state, prompt)
+        gone: list[bool] = []  # set on every exit from the await below: the worker never reads again
+        ask = lambda prompt: self._ask(state, prompt, gone)
         if not self.interactive and kind in cards.WRITE_CARDS:
             ask = cards.reject_all
             if f"notty:{kind}" not in state.linked:
@@ -388,6 +394,8 @@ class Repl:
             self._cancelling = True
             await self._client.send(cancel_frame())
             return
+        finally:
+            gone.append(True)
         if replies is None:
             self._link(kind, frame)
             return
@@ -398,6 +406,7 @@ class Repl:
                 err("connection lost while answering; the card may be asked again")
                 raise
             state.answered.add(cards.reply_id(reply))
+            state.pending.pop(cards.reply_id(reply), None)
         self._report("working")
 
     def _link(self, kind: str, frame: dict) -> None:

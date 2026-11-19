@@ -276,3 +276,84 @@ def test_strategy_draft_fields_redacted(drive, capsys) -> None:
     drive([card], ["n"])
     shown = capsys.readouterr().out
     assert "draftpw1" not in shown and "abc123xyz" not in shown
+
+
+def test_clarify_choices_redacted(drive, capsys) -> None:
+    card = {"type": "approval_needed", "taskId": "T9", "toolName": "clarify", "description": "q",
+            "toolArgs": {"choices": ["use password=hunter9yy", "b"]}}
+    drive([card], ["2"])
+    assert "hunter9yy" not in capsys.readouterr().out
+
+
+def test_clarify_only_batch_asks_never_silently_declines(drive) -> None:
+    clar = {"type": "approval_needed", "taskId": "T2", "toolName": "clarify",
+            "description": "which?", "batchId": "B1"}
+    cards = [clar, {"type": "approval_batch_ready", "batchId": "B1", "taskIds": ["T2"]}]
+    _c, frames, prompts, _s = drive(cards, ["blue"], replies=1)
+    assert _replies(frames) == [
+        {"type": "approval_response", "taskId": "T2", "approved": True, "responseText": "blue"}
+    ]
+    assert any(p.startswith("answer") for p in prompts)
+
+
+def test_batch_replay_reasks_unsent_members(cfg_home) -> None:
+    import asyncio
+
+    import pytest
+
+    from coco.repl import Repl
+    from coco.ws_client import WsClosed
+
+    sent: list[dict] = []
+
+    class Stub:
+        fail = True
+
+        async def send(self, frame: dict) -> None:
+            if self.fail and sent:
+                raise WsClosed("gone")
+            sent.append(frame)
+
+    stub = Stub()
+    repl = Repl("http://127.0.0.1:1", read_line=lambda _p: "y")
+    repl._client = stub  # type: ignore[assignment]
+    for tid in ("T1", "T2"):
+        asyncio.run(repl._card("approval_needed", _needed(task=tid, batchId="B1")))
+    ready = {"type": "approval_batch_ready", "batchId": "B1", "taskIds": ["T1", "T2"]}
+    with pytest.raises(WsClosed):
+        asyncio.run(repl._card("approval_batch_ready", ready))
+    stub.fail = False
+    asyncio.run(repl._card("approval_batch_ready", ready))  # replay alone
+    assert [f["taskId"] for f in sent] == ["T1", "T2"]
+
+
+def test_card_reader_dies_when_await_is_cancelled(cfg_home) -> None:
+    import asyncio
+    import threading
+
+    from coco.repl import Repl
+
+    gate = threading.Event()
+    reads: list[str] = []
+
+    def read_line(prompt: str) -> str:
+        reads.append(prompt)
+        gate.wait(5)
+        return "maybe"  # not a valid answer: the handler would prompt again
+
+    repl = Repl("http://127.0.0.1:1", read_line=read_line, interactive=True)
+
+    async def scenario() -> None:
+        task = asyncio.ensure_future(repl._card("approval_needed", _needed()))
+        while not reads:
+            await asyncio.sleep(0.01)
+        task.cancel()  # Ctrl-C path: nothing sets _cancelling
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+        gate.set()
+        await asyncio.sleep(0.3)
+
+    asyncio.run(scenario())
+    assert len(reads) == 1

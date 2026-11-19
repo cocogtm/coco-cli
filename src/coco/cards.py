@@ -10,7 +10,8 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, field
 
-from coco.output import out, redact_approval
+from coco.output import out as _out
+from coco.output import redact_approval
 from coco.ws_client import (
     approval_response_frame,
     choice_response_frame,
@@ -57,9 +58,16 @@ KNOWN_TYPES = frozenset(
         "egress_url",
     }
 )
-WRITE_CARDS = frozenset({"approval_needed", "approval_batch_ready", "strategy_draft"})
+WRITE_CARDS = frozenset(
+    {"approval_needed", "approval_batch_ready", "strategy_draft", "save_strategy"}
+)
 _FULL_PREVIEW = ("full_arguments_preview", "fullArgumentsPreview")
 _MAX_VALUE = 700
+
+
+def out(text: str, end: str = "\n") -> None:
+    """Every card field comes from the server: redact like the web approval card."""
+    _out(redact_approval(text), end)
 
 
 class Abort(Exception):
@@ -89,7 +97,9 @@ def _read(ask, prompt: str) -> str:
 
 def reject_all(prompt: str) -> str:
     """Stand-in reader when stdin cannot be trusted: every write approval is declined."""
-    return "/skip" if prompt.startswith("answer (") else "n"
+    if prompt.startswith("answer ("):
+        return "/skip"
+    return "o" if prompt.startswith("[s]ave") else "n"  # save_strategy: run once, never schedule
 
 
 def reply_id(reply: dict) -> str:
@@ -238,7 +248,7 @@ def approval_batch_ready(frame: dict, ask, st: Turn) -> list[dict] | None:
     replies = []
     for index, member in enumerate(live):
         last = index == len(live) - 1
-        if approve and member in clarify:
+        if member in clarify and not reject_only and (approve or not plain):
             replies.append(_clarify(member, ask))  # an answer must come from the user
             continue
         replies.append(
@@ -249,8 +259,7 @@ def approval_batch_ready(frame: dict, ask, st: Turn) -> list[dict] | None:
                 cancel and last,
             )
         )
-        st.pending.pop(member["taskId"], None)
-    return replies
+    return replies  # repl drops each member from pending once its reply is sent
 
 
 def display(kind: str, frame: dict, st: Turn) -> bool:

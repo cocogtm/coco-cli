@@ -210,3 +210,31 @@ def test_server_detail_prompt_never_reaches_input(drive, capsys) -> None:
     assert _replies(frames)[0]["detailText"] == "why"
     assert not any("EVIL" in p or "\x1b" in p for p in prompts)
     assert "EVIL" in capsys.readouterr().out
+
+
+def test_non_tty_save_strategy_never_saves(drive) -> None:
+    card = {"type": "save_strategy", "cardId": "S2", "strategyTitle": "Weekly"}
+    _c, frames, prompts, _s = drive([card], [], interactive=False)
+    assert _replies(frames) == [
+        {"type": "strategy_pick", "cardId": "S2", "optionId": "skip", "save": False}
+    ]
+    assert "[s]ave / [o]nce: " not in prompts  # stdin is never read as consent
+
+
+def test_every_printed_card_field_is_redacted(drive, capsys) -> None:
+    opts = {"type": "strategy_options", "cardId": "O1", "prompt": "pick password=p1xx",
+            "options": [{"id": "a", "name": "n token=t2xx", "tagline": "g secret=s3xx",
+                         "description": "d api_key=k4xx", "tradeoff": "t password=p5xx",
+                         "whyRecommended": "w token=t6xx", "recommended": True,
+                         "shape": [{"label": "l", "value": "v password=p7xx"}]}]}
+    save = {"type": "save_strategy", "cardId": "S2", "strategyTitle": "T password=p8xx"}
+    q = _choice()
+    q["question"]["ask"] = "q token=t9xx"
+    q["question"]["choices"][0]["label"] = "L password=pAxx"
+    q["question"]["choices"][0]["sub"] = "s secret=sBxx"
+    drive([opts], ["1"])
+    drive([save], ["o"])
+    drive([q], ["1"])
+    shown = capsys.readouterr().out
+    for leak in ("p1xx", "t2xx", "s3xx", "k4xx", "p5xx", "t6xx", "p7xx", "p8xx", "t9xx", "pAxx", "sBxx"):
+        assert leak not in shown
