@@ -83,7 +83,7 @@ def test_revoked_4401_mid_turn_stops(fake_ws, fake_api, cfg_home, capsys) -> Non
     assert load(fake_ws.url) is None
 
 
-def test_expired_mid_turn_refreshes_resumes_and_reports_interrupted(
+def test_expired_mid_turn_refreshes_reconnects_fresh_and_reports_interrupted(
     fake_ws, fake_api, cfg_home, capsys
 ) -> None:
     fake_ws.on_chat = _drop_once(4401, _EXPIRED)
@@ -92,11 +92,7 @@ def test_expired_mid_turn_refreshes_resumes_and_reports_interrupted(
     assert _run(fake_ws, fake_api, ["hello", "/quit"]) == 0
     assert _refreshes(fake_api) == 2
     assert len(_chats(fake_ws)) == 1
-    assert fake_ws.conns[1]["frames"][0] == {
-        "type": "resume",
-        "session_token": "S1",
-        "last_seq": 1,
-    }
+    assert fake_ws.conns[1]["frames"][0]["type"] == "session_ready"
     captured = capsys.readouterr()
     assert "there" not in captured.out
     assert "request interrupted; resend" in captured.err
@@ -196,7 +192,7 @@ def test_unavailable_at_connect_recovers(fake_ws, fake_api, cfg_home, capsys) ->
     assert load(fake_ws.url) is not None
 
 
-def test_unavailable_mid_turn_reports_interrupted_and_resumes(
+def test_unavailable_mid_turn_reports_interrupted_and_reconnects_fresh(
     fake_ws, fake_api, cfg_home, capsys
 ) -> None:
     fake_ws.on_chat = _drop_once(1011, _UNAVAILABLE)
@@ -204,7 +200,7 @@ def test_unavailable_mid_turn_reports_interrupted_and_resumes(
     save(fake_ws.url, {"refreshToken": "coco_cli_RT"})
     assert _run(fake_ws, fake_api, ["hello", "/quit"]) == 0
     assert len(_chats(fake_ws)) == 1
-    assert fake_ws.conns[1]["frames"][0]["type"] == "resume"
+    assert fake_ws.conns[1]["frames"][0]["type"] == "session_ready"
     assert _refreshes(fake_api) == 1
     captured = capsys.readouterr()
     assert "there" not in captured.out
@@ -229,22 +225,6 @@ def test_revoked_between_turns_never_resumes(fake_ws, fake_api, cfg_home, capsys
     assert "resume" not in [f.get("type") for c in fake_ws.conns for f in c["frames"]]
     assert "coco login" in capsys.readouterr().err
     assert load(fake_ws.url) is None
-
-
-def test_expired_again_on_resume_is_auth_and_keeps_the_login(
-    fake_ws, fake_api, cfg_home, capsys
-) -> None:
-    fake_ws.on_chat = _drop_once(4401, _EXPIRED)
-
-    async def drop_again(ws, _frame: dict) -> None:
-        await ws.close(4401, _EXPIRED)
-
-    fake_ws.on_resume = drop_again
-    save(fake_ws.url, {"refreshToken": "coco_cli_RT"})
-    assert _run(fake_ws, fake_api, ["hello", "/quit"]) == Exit.AUTH
-    assert _refreshes(fake_api) == 2
-    assert "coco login" in capsys.readouterr().err
-    assert load(fake_ws.url) is not None  # expiry is not revocation
 
 
 @pytest.mark.parametrize("status", [503, 401])
@@ -281,7 +261,7 @@ def test_unavailable_persistent_on_resume_is_retried_by_the_next_prompt(
     assert load(fake_ws.url) is not None
 
 
-def test_expired_before_first_frame_resumes_quietly_and_never_resends(
+def test_expired_before_first_frame_reconnects_fresh_and_never_resends(
     fake_ws, fake_api, cfg_home, capsys
 ) -> None:
     """The server may not have seen the chat: report it, keep the session, never wait."""
@@ -294,9 +274,7 @@ def test_expired_before_first_frame_resumes_quietly_and_never_resends(
     assert _run(fake_ws, fake_api, ["hello", "/quit"]) == 0
     assert len(_chats(fake_ws)) == 1
     assert "resend" in capsys.readouterr().err
-    assert fake_ws.conns[1]["frames"] == [
-        {"type": "resume", "session_token": "S1", "last_seq": 0}
-    ]
+    assert fake_ws.conns[1]["frames"] == [{"type": "session_ready"}]
 
 
 def test_revoke_keeps_a_newer_login_from_another_terminal(
@@ -351,4 +329,4 @@ def test_replayed_session_event_before_close_is_not_a_side_effect(
     assert "request interrupted; resend" in captured.err
     assert "partly run" not in captured.err
     assert "there" not in captured.out
-    assert fake_ws.conns[1]["frames"][0]["type"] == "resume"
+    assert fake_ws.conns[1]["frames"][0]["type"] == "session_ready"

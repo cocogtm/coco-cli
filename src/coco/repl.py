@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import sys
 import urllib.parse
 
-from coco import creds, herdr
+from coco import creds, herdr, login
 from coco.authapi import AccessToken, ApiError, ApiTimeout, AuthError, InvalidGrant
 from coco.config import Exit
 from coco.output import err, notice, out
@@ -31,6 +32,7 @@ _UNAVAILABLE = "login check unavailable; try again shortly"
 _IDLE_REFRESH = 600  # seconds of JWT left below which an idle session refreshes
 _SEND_REFRESH = 300  # ... and below which a chat is not sent on the old socket
 _BACKOFF = (1, 2, 4)  # seconds before each retry after a 1011 `auth check unavailable`
+_SIGINT = 130
 
 # S5 replaces this with in-terminal cards
 _BLOCKED_KINDS = frozenset(
@@ -98,7 +100,6 @@ class Repl:
         self._reported: str | None = None
         self._streamed = False
         self._side_effect = False
-        self._needs_drain = False  # a resumed socket whose replay has not gone quiet yet
         self._expiries = 0
         self._unavailable = 0
         self._after_expiry = False
@@ -177,11 +178,6 @@ class Repl:
                 status = await self._open()
                 if status is None and not sent:
                     status = await self._refresh_if_low(_SEND_REFRESH)
-                if status is None and not sent and self._needs_drain:
-                    status = await self._reconnect_idle()
-                    if status is None and self._needs_drain:
-                        err(_INTERRUPTED)  # still unsettled after retries: do not chat into a replay
-                        return None
             except asyncio.CancelledError:
                 return None
             if status is not None:
@@ -197,27 +193,20 @@ class Repl:
                 await self._read_until_end(resume_pending=resume_sent)
             except asyncio.CancelledError:
                 return await self._on_cancel()
-            except LoginRevoked:
-                return await self._revoked()
-            except AuthRejected:
+            except AuthRejected as exc:
+                if isinstance(exc, LoginRevoked):
+                    return await self._mid_turn_close(exc)
                 return await self._interrupted()
             except WsClosed as exc:
-                auth_close = isinstance(exc, (TokenExpired, AuthUnavailable))
-                if auth_close:
+                if sent:
+                    return await self._mid_turn_close(exc)
+                if isinstance(exc, (TokenExpired, AuthUnavailable)):
                     status = await self._on_auth_close(exc)
                     if status is not None:
                         return status
                 else:
                     plain_drops += 1
                 client = self._client
-                if sent:
-                    # the server drops an in-flight turn with the socket: never wait for it
-                    err(_PARTLY_RAN if self._side_effect else _INTERRUPTED)
-                    if not self.conversation_id and self._first_chat:
-                        self._started = False  # resend must start a new conversation
-                    self._keep_cursor()
-                    await self._drop()
-                    return await self._reconnect_idle()
                 if client is not None and isinstance(client.session_token, str):
                     self._resume = (client.session_token, client.last_seq)
                 else:
@@ -233,11 +222,25 @@ class Repl:
         await self._drop()
         return None
 
-    def _keep_cursor(self) -> None:
-        client = self._client
-        if client is not None and isinstance(client.session_token, str):
-            self._resume = (client.session_token, client.last_seq)
-            self._needs_drain = True  # resuming replays the dead turn: drain before any chat
+    async def _mid_turn_close(self, exc: BaseException) -> int | None:
+        """A close with no terminal frame: the server cancelled the turn, so never replay it.
+
+        Report it, forget the session token and cursor, and reconnect on a fresh session;
+        the next chat continues the last saved conversation.
+        """
+        err(_PARTLY_RAN if self._side_effect else _INTERRUPTED)
+        if not self.conversation_id and self._first_chat:
+            self._started = False  # resend must start a new conversation
+        if isinstance(exc, (LoginRevoked, TokenExpired, AuthUnavailable)):
+            status = await self._on_auth_close(exc)
+            if status is not None:
+                return status
+        self._resume = None
+        await self._drop()
+        try:
+            return await self._open()
+        except asyncio.CancelledError:
+            return _SIGINT  # Ctrl-C while reconnecting after a drop
 
     async def _refresh_if_low(self, floor: float) -> int | None:
         """Swap to a fresh JWT before the old one lapses: same refresh and resume as a 4401."""
@@ -246,30 +249,10 @@ class Repl:
             return None
         self.access.invalidate()
         self._after_expiry = True  # a refresh the server rejects means revoked, as after a 4401
-        self._keep_cursor()
+        if isinstance(client.session_token, str):
+            self._resume = (client.session_token, client.last_seq)
         await self._drop()
-        return await self._reconnect_idle()
-
-    async def _reconnect_idle(self) -> int | None:
-        """Resume the session while no turn is active; replay frames belong to the dead turn."""
-        self._needs_drain = True  # cleared only by a quiet window, so a cancel keeps it owed
-        for _ in range(3):  # a socket that closes again while draining is reopened
-            status = await self._open()
-            if status is not None:
-                return status
-            self._resume_sent = False  # the replay is drained here, not by the next turn
-            # ponytail: quiet-window drain, the server sends no end-of-replay marker
-            while True:
-                try:
-                    await asyncio.wait_for(self._client.recv(), 0.3)
-                except LoginRevoked:
-                    return await self._revoked()
-                except TimeoutError:
-                    self._needs_drain = False
-                    return None
-                except (WsError, AuthRejected):
-                    break
-        return None
+        return await self._open()
 
     def _report(self, state: str) -> None:
         if state == self._reported:
@@ -313,7 +296,10 @@ class Repl:
                 status = await self._on_auth_close(exc)
                 if status is not None:
                     return status
-                await self._client.close()
+                if isinstance(exc, LoginRevoked):
+                    resume = None  # a new login cannot resume the old session
+                await self._drop()
+                self._client = WsClient(self.app, self.access)
             except AuthRejected:
                 attempt += 1
                 if attempt >= 2:
@@ -339,27 +325,19 @@ class Repl:
     async def _on_cancel(self) -> int | None:
         client = self._client
         if client is None or client.closed:
-            return None
+            pending = None if client is None else client.close_error()
+            return await self._mid_turn_close(pending or WsClosed("connection closed"))
         try:
             await client.send(cancel_frame())
             await self._read_until_end()
         except asyncio.CancelledError:
             raise
-        except LoginRevoked:
-            return await self._revoked()
-        except AuthRejected:
+        except AuthRejected as exc:
+            if isinstance(exc, LoginRevoked):
+                return await self._mid_turn_close(exc)
             return await self._interrupted()
-        except (TokenExpired, AuthUnavailable) as exc:
-            status = await self._on_auth_close(exc)  # refresh / backoff, as in a turn
-            self._keep_cursor()
-            await self._drop()
-            if status is not None:
-                return status
-            return await self._reconnect_idle()
-        except WsClosed:
-            err(_PARTLY_RAN if self._side_effect else "connection lost")
-            self._keep_cursor()
-            await self._drop()
+        except WsClosed as exc:
+            return await self._mid_turn_close(exc)
         except WsError as exc:
             err(str(exc))
         return None
@@ -385,12 +363,20 @@ class Repl:
         self._unavailable += 1
         return None
 
-    async def _revoked(self) -> int:
-        """Stop for good: no retry, no refresh; the stored login is useless now."""
+    async def _revoked(self) -> int | None:
+        """The stored login is dead: no retry, no refresh. Sign in again inline on a terminal."""
         await self._drop()
+        self._resume = None
         creds.delete(self.app, only_if_refresh=self.access.refresh_token)  # never a newer login
         err(_REVOKED)
-        return Exit.AUTH
+        if not sys.stdin.isatty() or login.login(self.app) != Exit.OK:
+            return Exit.AUTH
+        entry = creds.load(self.app)
+        refresh = None if not isinstance(entry, dict) else entry.get("refreshToken")
+        if not isinstance(refresh, str) or refresh.strip() == "":
+            return Exit.AUTH
+        self.access = AccessToken(self.app, refresh)
+        return None
 
     async def _interrupted(self) -> int | None:
         self.access.invalidate()
