@@ -357,3 +357,10 @@ def test_card_reader_dies_when_await_is_cancelled(cfg_home) -> None:
 
     asyncio.run(scenario())
     assert len(reads) == 1
+
+
+def test_clarify_choice_json_credential_redacted(drive, capsys) -> None:
+    card = {"type": "approval_needed", "taskId": "T9", "toolName": "clarify", "description": "q",
+            "toolArgs": {"choices": ['{"password": "jsonhunter9"}', "b"]}}
+    drive([card], ["2"])
+    assert "jsonhunter9" not in capsys.readouterr().out

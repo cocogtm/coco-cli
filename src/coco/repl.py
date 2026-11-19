@@ -95,6 +95,8 @@ class Repl:
                         break
                     if text == "/new":
                         self.conversation_id = None
+                        self._owed = None
+                        self._owed_first = False
                         self._started = False
                         self.mode = None
                         out("new conversation")
@@ -327,6 +329,7 @@ class Repl:
                     continue
                 if done == self._owed:
                     self._owed = None
+                self._owed_first = False
                 message = frame.get("message")
                 if not self._streamed and isinstance(message, str):
                     out(message)

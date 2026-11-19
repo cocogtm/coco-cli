@@ -360,3 +360,19 @@ def test_stale_complete_of_cancelled_first_turn_is_dropped(cfg_home) -> None:
     repl.conversation_id = "B"  # user ran /open B
     asyncio.run(repl._read_until_end())
     assert repl.conversation_id == "B"
+
+
+def test_new_after_cancelled_first_turn_keeps_next_complete(cfg_home) -> None:
+    frames = iter([{"type": "cancelled"}, {"type": "complete", "conversationId": "A", "message": "x"},
+                   {"type": "complete", "conversationId": "B", "message": "ok"}])
+
+    class Stub:
+        async def recv(self) -> dict:
+            return next(frames)
+
+    repl = Repl("http://127.0.0.1:1", read_line=_read([]))
+    repl._client = Stub()  # type: ignore[assignment]
+    asyncio.run(repl._read_until_end())  # first turn cancelled; flag set
+    asyncio.run(repl._read_until_end())  # /new turn: A's late complete adopted, flag cleared
+    asyncio.run(repl._read_until_end())
+    assert repl.conversation_id == "B"

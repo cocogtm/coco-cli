@@ -87,6 +87,11 @@ def _s(value: object) -> str:
     return value if isinstance(value, str) else ""
 
 
+def _r(value: object) -> str:
+    """Redact a server field on its own, before any display prefix hides a JSON start."""
+    return _s(redact_approval(_s(value)))
+
+
 def _read(ask, prompt: str) -> str:
     try:
         line = ask(prompt)
@@ -171,7 +176,7 @@ def _clarify(frame: dict, ask) -> dict:
     choices = frame.get("toolArgs", {}).get("choices") if isinstance(frame.get("toolArgs"), dict) else None
     options = [c for c in choices if isinstance(c, str)] if isinstance(choices, list) else []
     for number, choice in enumerate(options, 1):
-        out(f"  {number}) {choice}")
+        out(f"  {number}) {_r(choice)}")
     while True:
         answer = _read(ask, "answer (/skip to decline): ")
         if answer == "/skip":
@@ -268,18 +273,18 @@ def display(kind: str, frame: dict, st: Turn) -> bool:
         tid = _s(frame.get("taskId"))
         st.expired[tid] = _s(frame.get("reason"))
         st.pending.pop(tid, None)
-        out(f"approval {tid} expired: {_s(frame.get('reason'))}")
+        out(f"approval {tid} expired: {_r(frame.get('reason'))}")
     elif kind == "autonomous_action":
-        out("auto: " + _s(frame.get("content")))
+        out("auto: " + _r(frame.get("content")))
     elif kind == "strategy_saved":
-        out(f"saved strategy: {_s(frame.get('strategyTitle'))}")
+        out(f"saved strategy: {_r(frame.get('strategyTitle'))}")
     elif kind == "entitlement_denied":
         out(
-            f"not available on your plan: {_s(frame.get('feature'))} "
-            f"(needs {_s(frame.get('requiredTier'))})"
+            f"not available on your plan: {_r(frame.get('feature'))} "
+            f"(needs {_r(frame.get('requiredTier'))})"
         )
     elif kind == "budget_warning":
-        out("budget: " + _s(frame.get("message")))
+        out("budget: " + _r(frame.get("message")))
     else:
         return False
     return True
@@ -323,10 +328,10 @@ def choice_card(frame: dict, ask, st: Turn) -> list[dict] | None:
     custom = bool(meta.get("allowCustomAnswer"))
     if not choices and not custom:
         return None
-    out(_s(question.get("ask")))
+    out(_r(question.get("ask")))
     for number, choice in enumerate(choices, 1):
-        sub = f" - {choice['sub']}" if _s(choice.get("sub")) else ""
-        out(f"  {number}) {_s(choice.get('label'))}{sub}")
+        sub = f" - {_r(choice['sub'])}" if _s(choice.get("sub")) else ""
+        out(f"  {number}) {_r(choice.get('label'))}{sub}")
     if custom:
         out("  0) other (type your answer)")
     pick = _number(ask, "choice: ", 0 if custom else 1, len(choices))
@@ -353,9 +358,9 @@ def text_question(frame: dict, ask, st: Turn) -> list[dict] | None:
         return None
     if card in st.answered:
         return []
-    out(_s(question.get("ask")))
+    out(_r(question.get("ask")))
     if _s(question.get("placeholder")):
-        out(f"({question['placeholder']})")
+        out(f"({_r(question['placeholder'])})")
     while True:
         if question.get("multiline"):
             rows: list[str] = []
@@ -376,18 +381,18 @@ def strategy_options(frame: dict, ask, st: Turn) -> list[dict] | None:
         return None
     if card in st.answered:
         return []
-    out(_s(frame.get("prompt")))
+    out(_r(frame.get("prompt")))
     for number, option in enumerate(options, 1):
-        out(f"  {number}) {_s(option.get('name'))} - {_s(option.get('tagline'))}")
+        out(f"  {number}) {_r(option.get('name'))} - {_r(option.get('tagline'))}")
         if _s(option.get("description")):
-            out(f"     {option['description']}")
+            out(f"     {_r(option['description'])}")
         for row in option.get("shape") or []:
             if isinstance(row, dict):
-                out(f"     {_s(row.get('label'))}: {_s(row.get('value'))}")
+                out(f"     {_r(row.get('label'))}: {_r(row.get('value'))}")
         if _s(option.get("tradeoff")):
-            out(f"     tradeoff: {option['tradeoff']}")
+            out(f"     tradeoff: {_r(option['tradeoff'])}")
         if option.get("recommended"):
-            out(f"     (recommended: {_s(option.get('whyRecommended'))})")
+            out(f"     (recommended: {_r(option.get('whyRecommended'))})")
     out("  0) something else")
     pick = _number(ask, "pick: ", 0, len(options))
     if pick == 0:
@@ -401,7 +406,7 @@ def save_strategy(frame: dict, ask, st: Turn) -> list[dict] | None:
         return None
     if card in st.answered:
         return []
-    out(f'Save "{_s(frame.get("strategyTitle"))}" as a strategy and run it on your schedule?')
+    out(f'Save "{_r(frame.get("strategyTitle"))}" as a strategy and run it on your schedule?')
     choice, _ = _decide(ask, "[s]ave / [o]nce: ", {"s": "s", "save": "s", "o": "o", "once": "o"})
     if choice == "s":
         return [strategy_pick_frame(card, "save", save=True)]
@@ -426,7 +431,7 @@ def strategy_draft(frame: dict, ask, st: Turn) -> list[dict] | None:
     if tid in st.answered or version < st.versions.get(sid, version):
         return []
     st.versions[sid] = version
-    out(f"STRATEGY  {_s(draft.get('title'))}  ({_s(draft.get('type'))}, v{version})")
+    out(f"STRATEGY  {_r(draft.get('title'))}  ({_r(draft.get('type'))}, v{version})")
     for key in ("objective", "target_segment", "monitoring_cadence"):
         if draft.get(key):
             out(f"{key}: {_item(draft[key])}")
