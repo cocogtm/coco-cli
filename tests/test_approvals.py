@@ -179,3 +179,11 @@ def test_batch_member_not_received_is_reject_only(drive) -> None:
              {"type": "approval_batch_ready", "batchId": "B1", "taskIds": ["T1", "T9"]}]
     _c, frames, _p, _s = drive(cards, ["y", "n"], replies=1)
     assert [(f["taskId"], f["approved"]) for f in _replies(frames)] == [("T1", False)]
+
+
+def test_no_idle_report_right_after_blocked(drive) -> None:
+    # S4 r2 (P3-c): a turn that ends while blocked must not flip herdr to idle
+    _c, _f, _p, states = drive([_needed()], [], replies=1)
+    assert "blocked" in states
+    tail = states[states.index("blocked") + 1 :]
+    assert tail[:1] != ["idle"]
