@@ -72,6 +72,23 @@ def cancel_frame() -> dict:
     return {"type": "cancel", "reason": "user_stop"}
 
 
+def approval_response_frame(
+    task_id: str,
+    approved: bool,
+    response_text: str | None = None,
+    cancel_after: bool = False,
+    activation_mode: str | None = None,
+) -> dict:
+    frame: dict = {"type": "approval_response", "taskId": task_id, "approved": approved}
+    if response_text:
+        frame["responseText"] = response_text
+    if cancel_after:
+        frame["cancelAfterResponse"] = True
+    if activation_mode:
+        frame["activationMode"] = activation_mode
+    return frame
+
+
 def resume_frame(session_token: str, last_seq: int, new_chat: bool = False) -> dict:
     frame = {"type": "resume", "session_token": session_token, "last_seq": int(last_seq)}
     if new_chat:

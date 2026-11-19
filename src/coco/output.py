@@ -22,22 +22,59 @@ def redact_text(text: str) -> str:
     return _SESSION_EQ.sub(r"\1***", redacted)
 
 
+_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+_KEY = re.compile(r"(?i)(?:api[_-]?key|authorization|bearer|cookie|password|secret|session|token)")
+_VALUE = re.compile(
+    r"(?i)\b(api[_-]?key|access[_-]?token|refresh[_-]?token|password|secret|session[_-]?token"
+    r"|token)\b\s*[:=]\s*[\"']?[^\"',\s}]+"
+)
+_HEADER = re.compile(
+    r"(?i)\b((?:proxy-)?authorization|cookie|set-cookie"
+    r"|[a-z0-9-]*(?:api[-_]?key|token|secret)[a-z0-9-]*)\s*:\s*[^\r\n]+"
+)
+_COOKIE = re.compile(
+    r"(?i)\b(cookie|session(?:id|[_-]?token)?|sid|csrf(?:[_-]?token)?|xsrf(?:[_-]?token)?)\b"
+    r"\s*=\s*[\"']?[^'\";,\s}]+"
+)
+
+
+def clean(text: str) -> str:
+    """Drop terminal control chars (ESC, CSI, BEL, ...) from server text; keep newline and tab."""
+    return _CONTROL.sub("", text)
+
+
+def redact_approval(value):
+    """Mirror the web approval card: sensitive keys and key=value text become [redacted]."""
+    if isinstance(value, dict):
+        return {
+            key: "[redacted]" if _KEY.search(str(key)) else redact_approval(item)
+            for key, item in value.items()
+        }
+    if isinstance(value, list):
+        return [redact_approval(item) for item in value]
+    if isinstance(value, str):
+        text = _HEADER.sub(lambda m: f"{m.group(1)}: [redacted]", value)
+        text = _VALUE.sub(lambda m: f"{m.group(1)}=[redacted]", text)
+        return _COOKIE.sub(lambda m: f"{m.group(1)}=[redacted]", text)
+    return value
+
+
 def out(text: str, end: str = "\n") -> None:
     stream = sys.stdout
-    stream.write(redact_text(text))
+    stream.write(clean(redact_text(text)))
     stream.write(end)
     stream.flush()
 
 
 def err(text: str) -> None:
     stream = sys.stderr
-    stream.write(redact_text(text) + "\n")
+    stream.write(clean(redact_text(text)) + "\n")
     stream.flush()
 
 
 def notice(kind: str) -> None:
     stream = sys.stderr
-    label = redact_text(f"[{kind}]")
+    label = clean(redact_text(f"[{kind}]"))
     if stream.isatty():
         label = f"\x1b[2m{label}\x1b[0m"
     stream.write(label + "\n")

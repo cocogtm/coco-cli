@@ -1,0 +1,181 @@
+"""Approval cards: one explicit answer per card, never a default, never auto."""
+
+from __future__ import annotations
+
+
+def _needed(task="T1", tool="hubspot_create_note", ptype="hubspot_write", **extra) -> dict:
+    card = {
+        "type": "approval_needed",
+        "taskId": task,
+        "toolName": tool,
+        "description": "Create a note",
+        "payload": {"type": ptype, "body": "hello"},
+    }
+    card.update(extra)
+    return card
+
+
+def _replies(frames: list[dict]) -> list[dict]:
+    return [f for f in frames if f["type"] not in ("chat", "cancel")]
+
+
+def test_approve_sends_exact_frame(drive, capsys) -> None:
+    code, frames, _p, _s = drive([_needed()], ["y"])
+    assert code == 0
+    assert _replies(frames) == [{"type": "approval_response", "taskId": "T1", "approved": True}]
+    shown = capsys.readouterr().out
+    assert "APPROVAL  hubspot_create_note" in shown
+    assert "Create a note" in shown
+
+
+def test_reject_with_note_cancels_after_response(drive) -> None:
+    _c, frames, _p, _s = drive([_needed()], ["n too risky"])
+    assert _replies(frames) == [
+        {
+            "type": "approval_response",
+            "taskId": "T1",
+            "approved": False,
+            "responseText": "too risky",
+            "cancelAfterResponse": True,
+        }
+    ]
+
+
+def test_no_default_answer_reprompts(drive) -> None:
+    _c, frames, prompts, _s = drive([_needed()], ["", "maybe", "y"])
+    assert _replies(frames) == [{"type": "approval_response", "taskId": "T1", "approved": True}]
+    assert len([p for p in prompts if p.startswith("approve?")]) == 3
+
+
+def test_eof_never_approves(drive) -> None:
+    _c, frames, _p, _s = drive([_needed()], [])
+    assert [f["type"] for f in frames if f["type"] != "chat"] == ["cancel"]
+
+
+def test_clarify_choice_and_free_text(drive) -> None:
+    card = {
+        "type": "approval_needed",
+        "taskId": "T9",
+        "toolName": "clarify",
+        "description": "Which list?",
+        "toolArgs": {"choices": ["a", "b"]},
+    }
+    _c, frames, _p, _s = drive([card], ["2"])
+    assert _replies(frames) == [
+        {"type": "approval_response", "taskId": "T9", "approved": True, "responseText": "b"}
+    ]
+    _c, frames, _p, _s = drive([card], ["something else"])
+    assert _replies(frames)[0]["responseText"] == "something else"
+    assert "cancelAfterResponse" not in _replies(frames)[0]
+
+
+def test_clarify_skip_rejects_without_cancel(drive) -> None:
+    card = {"type": "approval_needed", "taskId": "T9", "toolName": "clarify", "description": "q"}
+    _c, frames, _p, _s = drive([card], ["/skip"])
+    assert _replies(frames) == [{"type": "approval_response", "taskId": "T9", "approved": False}]
+
+
+def test_unknown_type_can_only_reject(drive) -> None:
+    _c, frames, _p, _s = drive([_needed(ptype="mystery")], ["y", "n"])
+    assert _replies(frames) == [
+        {"type": "approval_response", "taskId": "T1", "approved": False, "cancelAfterResponse": True}
+    ]
+
+
+def test_missing_payload_can_only_reject(drive) -> None:
+    card = _needed()
+    del card["payload"]
+    _c, frames, _p, _s = drive([card], ["yes", "n"])
+    assert [f["approved"] for f in _replies(frames)] == [False]
+
+
+def test_payload_secrets_are_redacted(drive, capsys) -> None:
+    card = _needed(
+        payload={
+            "type": "api_call",
+            "api_key": "sk-x",
+            "headers": "Authorization: Bearer abc123",
+            "nested": {"password": "hunter2", "note": "token=zzz9"},
+        }
+    )
+    drive([card], ["n"])
+    shown = capsys.readouterr().out
+    for secret in ("sk-x", "abc123", "hunter2", "zzz9"):
+        assert secret not in shown
+
+
+def test_control_chars_stripped_from_server_text(drive, capsys) -> None:
+    card = _needed(description="a\x1b[2Jb\x07c\x9bd\tok")
+    drive([card], ["n"])
+    shown = capsys.readouterr().out
+    assert "\x1b" not in shown and "\x07" not in shown and "\x9b" not in shown
+    assert "\tok" in shown
+
+
+def test_replayed_card_is_answered_once(drive) -> None:
+    _c, frames, prompts, _s = drive([_needed(), _needed()], ["y"], replies=1)
+    assert len(_replies(frames)) == 1
+    assert len([p for p in prompts if p.startswith("approve?")]) == 1
+
+
+def test_herdr_blocked_while_prompting(drive) -> None:
+    _c, _f, _p, states = drive([_needed()], ["y"])
+    assert "blocked" in states
+    assert states.index("blocked") < len(states) - 1 - states[::-1].index("working")
+
+
+def _batch(*ids, extra=None) -> list[dict]:
+    cards = [_needed(task=i, batchId="B1") for i in ids]
+    if extra:
+        cards = extra
+    return [*cards, {"type": "approval_batch_ready", "batchId": "B1", "taskIds": list(ids)}]
+
+
+def test_batch_prompts_once_after_ready(drive, capsys) -> None:
+    _c, frames, prompts, _s = drive(_batch("T1", "T2"), ["y"], replies=2)
+    assert [(f["taskId"], f["approved"]) for f in _replies(frames)] == [("T1", True), ("T2", True)]
+    assert len([p for p in prompts if "batch" in p]) == 1
+    shown = capsys.readouterr().out
+    assert shown.count("APPROVAL") == 2
+
+
+def test_batch_deny_cancels_on_last_only(drive) -> None:
+    _c, frames, _p, _s = drive(_batch("T1", "T2"), ["n"], replies=2)
+    replies = _replies(frames)
+    assert [f.get("cancelAfterResponse") for f in replies] == [None, True]
+    assert all(f["approved"] is False for f in replies)
+
+
+def test_batch_deny_with_clarify_member_never_cancels(drive) -> None:
+    clar = {"type": "approval_needed", "taskId": "T2", "toolName": "clarify",
+            "description": "q", "batchId": "B1"}
+    cards = [_needed(task="T1", batchId="B1"), clar,
+             {"type": "approval_batch_ready", "batchId": "B1", "taskIds": ["T1", "T2"]}]
+    _c, frames, _p, _s = drive(cards, ["n"], replies=2)
+    assert all("cancelAfterResponse" not in f for f in _replies(frames))
+
+
+def test_batch_expired_member_skipped(drive, capsys) -> None:
+    cards = [
+        _needed(task="T1", batchId="B1"),
+        _needed(task="T2", batchId="B1"),
+        {"type": "approval_expired", "taskId": "T2", "reason": "gone"},
+        {"type": "approval_batch_ready", "batchId": "B1", "taskIds": ["T1", "T2"]},
+    ]
+    _c, frames, _p, _s = drive(cards, ["y"], replies=1)
+    assert [f["taskId"] for f in _replies(frames)] == ["T1"]
+    assert "expired" in capsys.readouterr().out
+
+
+def test_batch_unknown_member_is_reject_only(drive) -> None:
+    cards = [_needed(task="T1", batchId="B1"), _needed(task="T2", batchId="B1", ptype="zzz"),
+             {"type": "approval_batch_ready", "batchId": "B1", "taskIds": ["T1", "T2"]}]
+    _c, frames, _p, _s = drive(cards, ["y", "n"], replies=2)
+    assert [f["approved"] for f in _replies(frames)] == [False, False]
+
+
+def test_batch_member_not_received_is_reject_only(drive) -> None:
+    cards = [_needed(task="T1", batchId="B1"),
+             {"type": "approval_batch_ready", "batchId": "B1", "taskIds": ["T1", "T9"]}]
+    _c, frames, _p, _s = drive(cards, ["y", "n"], replies=1)
+    assert [(f["taskId"], f["approved"]) for f in _replies(frames)] == [("T1", False)]

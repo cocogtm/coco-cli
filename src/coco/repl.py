@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import urllib.parse
 
-from coco import creds, herdr
+from coco import cards, creds, herdr
 from coco.authapi import AccessToken, ApiError, ApiTimeout, AuthError, InvalidGrant
 from coco.config import Exit
 from coco.output import err, notice, out
@@ -23,29 +23,6 @@ from coco.ws_client import (
 _SIGNED_OUT = "not signed in; run `coco login`"
 _EXPIRED = "Your CLI login expired or was revoked. Run `coco login`."
 _REJECTED = "authentication rejected; run `coco login`"
-
-# S5 replaces this with in-terminal cards
-_BLOCKED_KINDS = frozenset(
-    {
-        "approval_needed",
-        "approval_batch_ready",
-        "choice_card",
-        "text_question",
-        "strategy_options",
-        "save_strategy",
-        "strategy_draft",
-    }
-)
-_LINK_KINDS = frozenset(
-    {
-        "belief_review",
-        "meta_review",
-        "multi_select_card",
-        "composite_card",
-        "scrape_confirm",
-    }
-)
-
 
 def _exit_for(exc: BaseException) -> int:
     if isinstance(exc, (WsTimeout, ApiTimeout)):
@@ -80,6 +57,8 @@ class Repl:
         self._reported: str | None = None
         self._streamed = False
         self._got_frame = False
+        self._turn_state = cards.Turn()
+        self._cancelling = False
 
     def run(self) -> int:
         entry = creds.load(self.app)
@@ -141,6 +120,8 @@ class Repl:
         frame = self._chat_frame(text)
         self._new_chat = bool(frame.get("startNew"))
         self._streamed = False
+        self._turn_state = cards.Turn()
+        self._cancelling = False
         sent = False
         self._got_frame = False
         for _attempt in range(3):
@@ -248,6 +229,7 @@ class Repl:
         client = self._client
         if client is None or client.closed:
             return None
+        self._cancelling = True
         try:
             await client.send(cancel_frame())
             await self._read_until_end()
@@ -332,13 +314,43 @@ class Repl:
             if kind == "cancelled":
                 out("cancelled")
                 return
-            if kind in _BLOCKED_KINDS or kind in _LINK_KINDS:
-                if kind in _BLOCKED_KINDS:
-                    self._report("blocked")
-                out(f"{kind}: answer in the web app: {self._card_url(frame)}")
-                return
-            if isinstance(kind, str):
+            if isinstance(kind, str) and kind in cards.HANDLERS:
+                await self._card(kind, frame)
+                continue
+            if isinstance(kind, str) and cards.display(kind, frame, self._turn_state):
+                continue
+            if kind in cards.DISPLAY or kind == "session":
                 notice(kind)
+            elif isinstance(kind, str):
+                self._link(kind, frame)
+
+    async def _card(self, kind: str, frame: dict) -> None:
+        if self._cancelling:
+            return
+        state = self._turn_state
+
+        def ask(prompt: str) -> str:
+            self._report("blocked")
+            return self.read_line(prompt)
+
+        try:
+            replies = await asyncio.to_thread(cards.HANDLERS[kind], frame, ask, state)
+        except cards.Abort:
+            self._cancelling = True
+            await self._client.send(cancel_frame())
+            return
+        if replies is None:
+            self._link(kind, frame)
+            return
+        for reply in replies:
+            await self._client.send(reply)
+        self._report("working")
+
+    def _link(self, kind: str, frame: dict) -> None:
+        if kind in self._turn_state.linked:
+            return
+        self._turn_state.linked.add(kind)
+        out(f"open in web to answer: {self._card_url(frame)}")
 
     def _chat_frame(self, message: str) -> dict:
         if self.conversation_id:

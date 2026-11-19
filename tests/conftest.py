@@ -112,6 +112,7 @@ class _FakeWs:
         self.valid_tokens = None
         self.on_chat = None
         self.on_resume = None
+        self.on_frame = None
         self.expire_resume = False
 
 
@@ -192,6 +193,8 @@ def fake_ws():
                     if hook is not None:
                         await hook(ws, frame)
                     continue
+                if api.on_frame is not None:
+                    await api.on_frame(ws, frame)
                 if frame.get("type") != "chat":
                     continue
                 hook = api.on_chat
@@ -262,3 +265,76 @@ def fake_ws():
         else:
             stop.set()
         thread.join(timeout=5)
+
+
+@pytest.fixture
+def drive(fake_ws, fake_api, cfg_home, monkeypatch):
+    """Run one chat turn against scripted server cards.
+
+    `cards` are sent after the chat frame; `answers` feed the card prompts. The turn ends
+    when `replies` client reply frames arrived (or after a 3 s safety net).
+    """
+    import asyncio
+    import json
+
+    from coco.authapi import AccessToken
+    from coco.creds import save
+    from coco.repl import Repl
+
+    def run(cards, answers, replies=1, mode=None, chat="hello"):
+        save(fake_ws.url, {"refreshToken": "coco_cli_RT"})
+        states: list[str] = []
+        prompts: list[str] = []
+        monkeypatch.setattr("coco.herdr.report", states.append)
+        done = {"sent": False}
+
+        async def finish(ws) -> None:
+            if done["sent"]:
+                return
+            done["sent"] = True
+            await ws.send(json.dumps({"type": "complete", "conversationId": "C1", "message": "ok"}))
+
+        async def on_chat(ws, _frame: dict) -> None:
+            for card in cards:
+                await ws.send(json.dumps(card))
+            if replies == 0:
+                await finish(ws)
+            else:
+                asyncio.get_running_loop().call_later(
+                    3, lambda: asyncio.ensure_future(finish(ws))
+                )
+
+        async def on_frame(ws, frame: dict) -> None:
+            if frame.get("type") in ("chat", "session_ready", "resume"):
+                return
+            if frame.get("type") == "cancel":
+                await ws.send(json.dumps({"type": "cancelled"}))
+                return
+            seen = [
+                f for f in fake_ws.conns[-1]["frames"]
+                if f.get("type") not in ("chat", "session_ready", "resume")
+            ]
+            if len(seen) >= replies:
+                await finish(ws)
+
+        fake_ws.on_chat = on_chat
+        fake_ws.on_frame = on_frame
+        pending = iter([chat, *answers, "/quit"] if mode is None else [*mode, chat, *answers, "/quit"])
+
+        def read_line(prompt: str) -> str:
+            prompts.append(prompt)
+            try:
+                return next(pending)
+            except StopIteration:
+                raise EOFError from None
+
+        code = Repl(
+            fake_ws.url, read_line=read_line, access=AccessToken(fake_api.url, "coco_cli_RT")
+        ).run()
+        frames = [
+            f for f in fake_ws.conns[-1]["frames"]
+            if f.get("type") not in ("session_ready", "resume")
+        ]
+        return code, frames, prompts, states
+
+    return run
