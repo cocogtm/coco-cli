@@ -8,7 +8,7 @@ import sys
 import time
 import urllib.parse
 import webbrowser
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from getpass import getpass
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
@@ -78,6 +78,8 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(payload)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("Connection", "close")
         self.end_headers()
         self.wfile.write(payload)
@@ -127,10 +129,10 @@ def _save_login(app: str, auth_code: str, verifier: str, name: str, out) -> int:
     try:
         issued = authapi.exchange(app, auth_code, verifier)
     except authapi.AuthError as exc:
-        print(str(exc), file=sys.stderr)
+        print(authapi.mask(str(exc)), file=sys.stderr)
         return Exit.AUTH
     except authapi.ApiError as exc:
-        print(str(exc), file=sys.stderr)
+        print(authapi.mask(str(exc)), file=sys.stderr)
         return Exit.BACKEND
     refresh_token = issued.get("refreshToken")
     if not isinstance(refresh_token, str) or refresh_token == "":
@@ -139,7 +141,7 @@ def _save_login(app: str, auth_code: str, verifier: str, name: str, out) -> int:
     entry: dict = {
         "refreshToken": refresh_token,
         "name": name,
-        "createdAt": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "createdAt": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
     }
     if issued.get("loginId") is not None:
         entry["loginId"] = issued["loginId"]

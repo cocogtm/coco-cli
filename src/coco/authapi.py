@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 import urllib.error
 import urllib.parse
@@ -15,8 +16,27 @@ class AuthError(Exception):
         self.status = status
 
 
+class InvalidGrant(AuthError):
+    """Refresh token is dead (revoked, expired or idle): re-login, never retry."""
+
+
 class ApiError(Exception):
     pass
+
+
+_SECRET = re.compile(r"coco_cli_[A-Za-z0-9_-]+")
+
+
+def mask(text: str) -> str:
+    return _SECRET.sub("coco_cli_***", text)
+
+
+def _is_invalid_grant(err: urllib.error.HTTPError) -> bool:
+    try:
+        body = json.loads(err.read())
+    except (ValueError, OSError):
+        return False
+    return isinstance(body, dict) and "invalid_grant" in (body.get("code"), body.get("error"))
 
 
 def _join(app: str, path: str) -> str:
@@ -42,7 +62,10 @@ def _post_json(
         with urllib.request.urlopen(request, timeout=10) as response:
             raw = response.read()
     except urllib.error.HTTPError as err:
+        grant = err.code == 401 and _is_invalid_grant(err)
         err.close()
+        if grant:
+            raise InvalidGrant(err.code) from None
         if err.code in (401, 403):
             raise AuthError(err.code) from None
         raise ApiError(f"HTTP {err.code}") from None
@@ -117,7 +140,7 @@ class AccessToken:
         try:
             return _post_json(url, body, self.get(), method=method)
         except AuthError as err:
-            if err.status != 401:
+            if err.status != 401 or isinstance(err, InvalidGrant):
                 raise
             self._pull()
             return _post_json(url, body, self._token, method=method)

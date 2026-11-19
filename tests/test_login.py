@@ -6,7 +6,7 @@ import urllib.error
 import urllib.request
 from urllib.parse import parse_qs, quote, urlsplit
 
-from coco.commands import logout
+from coco.commands import logout, whoami
 from coco.creds import load, save
 from coco.login import device_name, login
 from coco.pkce import challenge
@@ -29,6 +29,10 @@ def test_login_rejects_bad_state_then_stores_refresh_token(fake_api, cfg_home) -
         seen["name"] = query["name"][0]
         assert parts.path == "/cli/authorize"
         assert port.isdigit()
+        # contract: the loopback port is already bound when the browser is opened
+        with socket.create_connection(("127.0.0.1", int(port)), timeout=3):
+            pass
+        assert "port" in query
 
         def callback(state_value: str) -> tuple[int, str]:
             target = (
@@ -37,6 +41,7 @@ def test_login_rejects_bad_state_then_stores_refresh_token(fake_api, cfg_home) -
             )
             try:
                 with urllib.request.urlopen(target, timeout=8) as response:
+                    seen["headers"] = dict(response.headers)
                     return response.status, response.read().decode("utf-8")
             except urllib.error.HTTPError as err:
                 body = err.read().decode("utf-8", errors="replace")
@@ -65,6 +70,8 @@ def test_login_rejects_bad_state_then_stores_refresh_token(fake_api, cfg_home) -
     assert seen["wrong"] == 400
     assert seen["creds_after_wrong"] is None
     assert seen["right"] == 200
+    assert seen["headers"]["Cache-Control"] == "no-store"
+    assert seen["headers"]["Referrer-Policy"] == "no-referrer"
     assert "Signed in. You can close this tab." in seen["body"]
     assert seen["name"] == device_name()
     assert result == 0
@@ -84,7 +91,7 @@ def test_login_rejects_bad_state_then_stores_refresh_token(fake_api, cfg_home) -
     assert challenge(body["codeVerifier"]) == seen["challenge"]
 
 
-def test_logout_revokes_before_delete_and_keeps_file_on_500(fake_api, cfg_home) -> None:
+def test_logout_revokes_before_delete_and_deletes_file_even_when_revoke_fails(fake_api, cfg_home) -> None:
     app = fake_api.url
     entry = {
         "refreshToken": "rt1",
@@ -120,10 +127,18 @@ def test_logout_revokes_before_delete_and_keeps_file_on_500(fake_api, cfg_home) 
         500,
         {"error": "no"},
     )
-    assert logout(app) == 1
-    assert load(app) == {
-        "refreshToken": "rt1",
-        "loginId": "L1",
-        "name": "ada",
-        "createdAt": "2026-01-01T00:00:00Z",
-    }
+    errors: list[str] = []
+    assert logout(app, err=errors.append) == 0
+    assert load(app) is None
+    assert any("revoke failed" in line for line in errors)
+
+
+def test_invalid_grant_means_relogin_exit_2(fake_api, cfg_home) -> None:
+    app = fake_api.url
+    save(app, {"refreshToken": "coco_cli_abc", "loginId": "L1", "name": "ada"})
+    fake_api.handlers["/api/auth/cli/refresh"] = lambda _req: (401, {"error": "invalid_grant"})
+    errors: list[str] = []
+    assert whoami(app, err=errors.append) == 2
+    assert errors == ["Your CLI login expired or was revoked. Run `coco login`."]
+    refreshes = [r for r in fake_api.requests if r["path"] == "/api/auth/cli/refresh"]
+    assert len(refreshes) == 1

@@ -8,6 +8,7 @@ import json
 from coco import authapi, creds
 from coco.config import Exit
 
+_EXPIRED = "Your CLI login expired or was revoked. Run `coco login`."
 _CLAIMS = ("email", "sub", "workspace", "workspaceId", "org_id")
 
 
@@ -23,7 +24,10 @@ def _access_token(app: str, entry: dict) -> str:
 
 
 def _fail(err, exc: Exception) -> int:
-    err(str(exc))
+    if isinstance(exc, authapi.InvalidGrant):
+        err(_EXPIRED)
+        return Exit.AUTH
+    err(authapi.mask(str(exc)))
     if isinstance(exc, authapi.AuthError):
         return Exit.AUTH
     return Exit.BACKEND
@@ -40,7 +44,7 @@ def logout(app: str, *, out=print, err=print) -> int:
             token = _access_token(app, entry)
             authapi.revoke(app, str(login_id), token)
         except (authapi.AuthError, authapi.ApiError) as exc:
-            return _fail(err, exc)
+            err("server-side revoke failed: " + authapi.mask(str(exc)))
     creds.delete(app)
     out("signed out")
     return Exit.OK
