@@ -205,5 +205,4 @@ def test_revoked_never_deletes_a_login_saved_after_the_check(
         access=AccessToken(fake_api.url, "coco_cli_RT"),
     ).run()
     assert code != 0
-    monkeypatch.undo()
     assert load(fake_ws.url)["refreshToken"] == "coco_cli_NEW"

@@ -29,11 +29,11 @@ class WsClosed(WsError):
 
 
 class LoginRevoked(AuthRejected):
-    """4401 with `CLI login revoked`, or any 4401 reason we do not know (fail closed)."""
+    """4401 with exactly `CLI login revoked`: the stored login is dead."""
 
 
 class TokenExpired(WsClosed):
-    """4401 `Token expired`: refresh the JWT, reconnect, resume."""
+    """Any other 4401 (`Token expired`, empty, unknown): refresh the JWT and reconnect."""
 
 
 class AuthUnavailable(WsClosed):
@@ -53,16 +53,16 @@ class _NoRedirectConnect(ws_connect):
         return exc
 
 
-_EXPIRED_REASON = "Token expired"
+_REVOKED_REASON = "CLI login revoked"
 _UNAVAILABLE_REASON = "auth check unavailable"
 _ACCESS_TOKEN = re.compile(r"[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*")
 
 
 def _classify(code: int | None, reason: str) -> WsError | AuthRejected | None:
     if code == 4401:
-        if reason == _EXPIRED_REASON:
-            return TokenExpired("connection closed")
-        return LoginRevoked()  # unknown reasons fail closed
+        if reason == _REVOKED_REASON:
+            return LoginRevoked()
+        return TokenExpired("connection closed")  # a refresh the server rejects then means revoked
     if code == 1011 and reason == _UNAVAILABLE_REASON:
         return AuthUnavailable("connection closed")
     return None
@@ -214,6 +214,9 @@ class WsClient:
         ws = self._ws
         if ws is None:
             return None
+        rcvd = ws.protocol.close_rcvd  # close_code/close_reason stay None while CLOSING
+        if rcvd is not None:
+            return _classify(rcvd.code, rcvd.reason or "")
         return _classify(ws.close_code, ws.close_reason or "")
 
     def _apply(self, frame: dict) -> None:

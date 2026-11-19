@@ -53,12 +53,13 @@ _LINK_KINDS = frozenset(
 )
 
 
-# Frames that exist only because the server took the chat. Session-level events
-# (balance_update, container_session, ...) can be replayed from an earlier turn.
-_TURN_KINDS = frozenset(
-    {"token", "tool_start", "tool_progress", "tool_result", "assistant_status",
-     "complete", "error", "cancelled"}
-) | _BLOCKED_KINDS | _LINK_KINDS
+_INTERRUPTED = "request interrupted; resend"
+_PARTLY_RAN = "request interrupted; it may have partly run - check before resending"
+_SIDE_EFFECT_KINDS = frozenset({"autonomous_action", "artifact_ready"})
+
+
+def _is_side_effect(kind: object) -> bool:
+    return isinstance(kind, str) and (kind.startswith("tool_") or kind in _SIDE_EFFECT_KINDS)
 
 
 def _exit_for(exc: BaseException) -> int:
@@ -94,7 +95,7 @@ class Repl:
         self._first_chat = False
         self._reported: str | None = None
         self._streamed = False
-        self._got_frame = False
+        self._side_effect = False
         self._expiries = 0
         self._unavailable = 0
         self._after_expiry = False
@@ -161,7 +162,7 @@ class Repl:
         self._first_chat = self._new_chat
         self._streamed = False
         sent = False
-        self._got_frame = False
+        self._side_effect = False
         self._expiries = self._unavailable = 0
         plain_drops = 0
         while plain_drops < 3:
@@ -174,16 +175,12 @@ class Repl:
             resume_sent = self._resume_sent
             self._resume_sent = False
             try:
-                just_sent = False
                 if not sent:
                     await self._client.send(frame)
                     sent = True
-                    just_sent = True
                     self._started = True
                     self._new_chat = False
-                await self._read_until_end(
-                    resume_pending=resume_sent, mid_turn=not just_sent
-                )
+                await self._read_until_end(resume_pending=resume_sent)
             except asyncio.CancelledError:
                 return await self._on_cancel()
             except LoginRevoked:
@@ -200,20 +197,13 @@ class Repl:
                     plain_drops += 1
                 client = self._client
                 if sent:
-                    # resume only when the server provably saw the chat; never resend it
-                    if (
-                        self._got_frame
-                        and client is not None
-                        and isinstance(client.session_token, str)
-                    ):
-                        self._resume = (client.session_token, client.last_seq)
-                        await self._drop()
-                        continue
-                    err("request interrupted; resend")
+                    # the server drops an in-flight turn with the socket: never wait for it
+                    err(_PARTLY_RAN if self._side_effect else _INTERRUPTED)
                     if not self.conversation_id and self._first_chat:
                         self._started = False  # resend must start a new conversation
+                    self._keep_cursor()
                     await self._drop()
-                    return None
+                    return await self._reconnect_idle()
                 if client is not None and isinstance(client.session_token, str):
                     self._resume = (client.session_token, client.last_seq)
                 else:
@@ -229,6 +219,25 @@ class Repl:
         await self._drop()
         return None
 
+    def _keep_cursor(self) -> None:
+        client = self._client
+        if client is not None and isinstance(client.session_token, str):
+            self._resume = (client.session_token, client.last_seq)
+
+    async def _reconnect_idle(self) -> int | None:
+        """Resume the session after an interrupted turn; replay frames belong to the dead turn."""
+        status = await self._open()
+        if status is not None:
+            return status
+        # ponytail: quiet-window drain, the server sends no end-of-replay marker
+        while True:
+            try:
+                await asyncio.wait_for(self._client.recv(), 0.3)
+            except LoginRevoked:
+                return await self._revoked()
+            except (TimeoutError, WsError, AuthRejected):
+                return None
+
     def _report(self, state: str) -> None:
         if state == self._reported:
             return
@@ -239,7 +248,7 @@ class Repl:
         client = self._client
         if client is not None:
             # ponytail: optimisation only (lets a close that already arrived be seen);
-            # correctness rests on _got_frame, not on this timer
+            # a missed close surfaces as WsClosed on send and is handled as an interrupted turn
             await asyncio.sleep(0.05)
         if client is not None and not client.closed:
             return None
@@ -280,6 +289,8 @@ class Repl:
                 self.access.invalidate()
                 await self._client.close()
             except InvalidGrant:
+                if self._after_expiry:  # refresh rejected after a 4401: the login is revoked
+                    return await self._revoked()
                 err(_EXPIRED)
                 return Exit.AUTH
             except AuthError as exc:
@@ -305,6 +316,11 @@ class Repl:
             return await self._revoked()
         except AuthRejected:
             return await self._interrupted()
+        except (TokenExpired, AuthUnavailable) as exc:
+            status = await self._on_auth_close(exc)  # refresh / backoff, as in a turn
+            self._keep_cursor()
+            await self._drop()
+            return status
         except WsClosed:
             err("connection lost")
             await self._drop()
@@ -336,9 +352,7 @@ class Repl:
     async def _revoked(self) -> int:
         """Stop for good: no retry, no refresh; the stored login is useless now."""
         await self._drop()
-        stored = creds.load(self.app)
-        if isinstance(stored, dict) and stored.get("refreshToken") == self.access.refresh_token:
-            creds.delete(self.app)  # not a newer login another terminal just saved
+        creds.delete(self.app, only_if_refresh=self.access.refresh_token)  # never a newer login
         err(_REVOKED)
         return Exit.AUTH
 
@@ -363,9 +377,7 @@ class Repl:
         err("request interrupted; resend")
         return None
 
-    async def _read_until_end(
-        self, *, resume_pending: bool = False, mid_turn: bool = False
-    ) -> None:
+    async def _read_until_end(self, *, resume_pending: bool = False) -> None:
         while True:
             frame = await self._client.recv()
             if resume_pending:
@@ -376,13 +388,10 @@ class Repl:
                     and isinstance(message, str)
                     and _rejected_resume(message)
                 ):
-                    if mid_turn:
-                        err("request interrupted; resend")
-                        return
                     continue
             kind = frame.get("type")
-            if isinstance(kind, str) and kind in _TURN_KINDS:
-                self._got_frame = True
+            if _is_side_effect(kind):
+                self._side_effect = True
             if kind == "token":
                 content = frame.get("content")
                 if isinstance(content, str):

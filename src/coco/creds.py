@@ -123,9 +123,12 @@ def save(app: str, entry: dict) -> None:
     _write_store(store)
 
 
-def delete(app: str) -> bool:
+def delete(app: str, only_if_refresh: str | None = None) -> bool:
+    """Remove the entry; with `only_if_refresh`, only while that refresh token is still stored."""
     store = _read_store()
     if app not in store:
+        return False
+    if only_if_refresh is not None and store[app].get("refreshToken") != only_if_refresh:
         return False
     del store[app]
     _write_store(store)
