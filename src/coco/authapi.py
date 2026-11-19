@@ -24,6 +24,10 @@ class ApiError(Exception):
     pass
 
 
+class ApiTimeout(ApiError):
+    pass
+
+
 _SECRET = re.compile(r"coco_cli_[A-Za-z0-9_-]+")
 
 
@@ -82,7 +86,7 @@ def _post_json(
     except urllib.error.URLError:
         raise ApiError("request failed") from None
     except TimeoutError:
-        raise ApiError("request timed out") from None
+        raise ApiTimeout("request timed out") from None
     if not raw.strip():
         return {}
     try:

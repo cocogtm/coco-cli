@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
+
+import pytest
 
 from coco.authapi import AccessToken
 from coco.creds import save
 from coco.repl import Repl
+from coco.ws_client import WsClient, WsProtocolError
 
 
 def _read(lines: list[str]):
@@ -113,3 +117,110 @@ def test_repl_output_does_not_leak_secrets(fake_ws, fake_api, cfg_home, capsys, 
     assert jwt not in blob
     assert "coco_cli_RT" not in blob
     assert "coco.token." + jwt not in blob
+
+
+def test_session_frame_requires_token() -> None:
+    client = WsClient("https://app.example", None)
+    with pytest.raises(WsProtocolError, match="protocol error"):
+        client._apply({"type": "session"})
+    with pytest.raises(WsProtocolError, match="protocol error"):
+        client._apply({"type": "session", "token": ""})
+    with pytest.raises(WsProtocolError, match="protocol error"):
+        client._apply({"type": "session", "session_token": ""})
+    client._apply({"type": "session", "token": "S1"})
+    assert client.session_token == "S1"
+    assert client.last_seq == 0
+
+
+def test_start_new_survives_cancelled_open(fake_ws, fake_api, cfg_home, monkeypatch) -> None:
+    save(fake_ws.url, {"refreshToken": "coco_cli_RT"})
+    calls = {"n": 0}
+    original = Repl._open
+
+    async def open_once(self):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise asyncio.CancelledError()
+        return await original(self)
+
+    monkeypatch.setattr(Repl, "_open", open_once)
+    code = Repl(
+        fake_ws.url,
+        read_line=_read(["hello", "again", "/quit"]),
+        access=AccessToken(fake_api.url, "coco_cli_RT"),
+    ).run()
+    assert code == 0
+    chats = [
+        frame
+        for conn in fake_ws.conns
+        for frame in conn["frames"]
+        if frame.get("type") == "chat"
+    ]
+    assert len(chats) == 1
+    assert chats[0]["message"] == "again"
+    assert chats[0]["startNew"] is True
+
+
+def test_announce_prints_each_conversation_once(fake_ws, fake_api, cfg_home, capsys) -> None:
+    save(fake_ws.url, {"refreshToken": "coco_cli_RT"})
+
+    async def on_chat(ws, frame: dict) -> None:
+        conversation = "C2" if frame.get("message") == "fresh" else "C1"
+        await ws.send(json.dumps({"type": "token", "content": "ok", "seq": 1}))
+        await ws.send(
+            json.dumps(
+                {
+                    "type": "complete",
+                    "conversationId": conversation,
+                    "message": "ok",
+                    "seq": 2,
+                }
+            )
+        )
+
+    fake_ws.on_chat = on_chat
+    code = Repl(
+        fake_ws.url,
+        read_line=_read(["hello", "again", "/new", "fresh", "/quit"]),
+        access=AccessToken(fake_api.url, "coco_cli_RT"),
+    ).run()
+    assert code == 0
+    captured = capsys.readouterr().out
+    assert captured.count("/coco?session=C1") == 1
+    assert "/coco?session=C2" in captured
+
+
+def test_non_json_frame_exits_protocol(fake_ws, fake_api, cfg_home) -> None:
+    save(fake_ws.url, {"refreshToken": "coco_cli_RT"})
+
+    async def on_chat(ws, _frame: dict) -> None:
+        await ws.send("not json")
+
+    fake_ws.on_chat = on_chat
+    code = Repl(
+        fake_ws.url,
+        read_line=_read(["hello", "/quit"]),
+        access=AccessToken(fake_api.url, "coco_cli_RT"),
+    ).run()
+    assert code == 4
+
+
+def test_connect_timeout_exits_timeout(fake_ws, fake_api, cfg_home, capsys, monkeypatch) -> None:
+    save(fake_ws.url, {"refreshToken": "coco_cli_RT"})
+
+    async def timed_out(*_args, **_kwargs):
+        raise TimeoutError()
+
+    monkeypatch.setattr("coco.ws_client.ws_connect", timed_out)
+    code = Repl(
+        fake_ws.url,
+        read_line=_read(["hello", "/quit"]),
+        access=AccessToken(fake_api.url, "coco_cli_RT"),
+    ).run()
+    assert code == 3
+    captured = capsys.readouterr()
+    assert captured.err.strip() == "connection timed out"
+    blob = captured.out + captured.err
+    assert "jwt2" not in blob
+    assert "coco_cli_RT" not in blob
+    assert "coco.token." not in blob

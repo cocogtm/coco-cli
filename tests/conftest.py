@@ -104,6 +104,7 @@ class _FakeWs:
         self.conns: list[dict] = []
         self.valid_tokens = None
         self.on_chat = None
+        self.on_resume = None
         self.expire_resume = False
 
 
@@ -180,6 +181,9 @@ def fake_ws():
                         await ws.send(
                             json.dumps({"type": "error", "message": "session expired"})
                         )
+                    hook = api.on_resume
+                    if hook is not None:
+                        await hook(ws, frame)
                     continue
                 if frame.get("type") != "chat":
                     continue

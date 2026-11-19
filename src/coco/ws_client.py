@@ -27,6 +27,14 @@ class WsClosed(WsError):
     pass
 
 
+class WsTimeout(WsError):
+    pass
+
+
+class WsProtocolError(WsError):
+    pass
+
+
 def build_ws_url(app: str) -> str:
     base = app.rstrip("/")
     if base.startswith("https://"):
@@ -95,7 +103,10 @@ class WsClient:
             if exc.response.status_code == 401:
                 raise AuthRejected() from None
             raise WsError("connection failed") from None
-        except (OSError, TimeoutError, InvalidHandshake):
+        except TimeoutError:
+            self._ws = None
+            raise WsTimeout("connection timed out") from None
+        except (OSError, InvalidHandshake):
             self._ws = None
             raise WsError("connection failed") from None
         try:
@@ -113,7 +124,10 @@ class WsClient:
         except AuthRejected:
             await self.close()
             raise
-        except (TimeoutError, WsClosed):
+        except TimeoutError:
+            await self.close()
+            raise WsTimeout("connection timed out") from None
+        except WsClosed:
             await self.close()
             raise WsError("connection failed") from None
         except Exception:
@@ -138,13 +152,13 @@ class WsClient:
         except ConnectionClosed as exc:
             self._raise_closed(exc)
         if not isinstance(message, str):
-            raise WsError("protocol error")
+            raise WsProtocolError("protocol error")
         try:
             frame = json.loads(message)
         except json.JSONDecodeError:
-            raise WsError("protocol error") from None
+            raise WsProtocolError("protocol error") from None
         if not isinstance(frame, dict):
-            raise WsError("protocol error")
+            raise WsProtocolError("protocol error")
         self._apply(frame)
         return frame
 
@@ -159,17 +173,21 @@ class WsClient:
             return
 
     def _apply(self, frame: dict) -> None:
-        seq = frame.get("seq")
-        if type(seq) is int:
-            self.last_seq = seq
         kind = frame.get("type")
         if kind == "session":
             # the backend sends `token`; contract v1 names it `session_token`
-            token = frame.get("session_token", frame.get("token"))
-            if isinstance(token, str):
-                self.session_token = token
+            token = frame.get("session_token")
+            if not isinstance(token, str) or token == "":
+                token = frame.get("token")
+            if not isinstance(token, str) or token == "":
+                raise WsProtocolError("protocol error")
+            self.session_token = token
             self.last_seq = 0
-        elif kind == "complete":
+            return
+        seq = frame.get("seq")
+        if type(seq) is int:
+            self.last_seq = seq
+        if kind == "complete":
             conversation_id = frame.get("conversationId")
             if isinstance(conversation_id, str):
                 self.conversation_id = conversation_id

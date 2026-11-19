@@ -6,7 +6,7 @@ import asyncio
 import urllib.parse
 
 from coco import creds, herdr
-from coco.authapi import AccessToken, ApiError, AuthError, InvalidGrant
+from coco.authapi import AccessToken, ApiError, ApiTimeout, AuthError, InvalidGrant
 from coco.config import Exit
 from coco.output import err, notice, out
 from coco.ws_client import (
@@ -14,6 +14,8 @@ from coco.ws_client import (
     WsClient,
     WsClosed,
     WsError,
+    WsProtocolError,
+    WsTimeout,
     cancel_frame,
     chat_frame,
 )
@@ -22,9 +24,45 @@ _SIGNED_OUT = "not signed in; run `coco login`"
 _EXPIRED = "Your CLI login expired or was revoked. Run `coco login`."
 _REJECTED = "authentication rejected; run `coco login`"
 
+# S5 replaces this with in-terminal cards
+_BLOCKED_KINDS = frozenset(
+    {
+        "approval_needed",
+        "approval_batch_ready",
+        "choice_card",
+        "text_question",
+        "strategy_options",
+        "save_strategy",
+        "strategy_draft",
+    }
+)
+_LINK_KINDS = frozenset(
+    {
+        "belief_review",
+        "meta_review",
+        "multi_select_card",
+        "composite_card",
+        "scrape_confirm",
+    }
+)
 
-class SessionExpired(Exception):
-    """The server rejected a resume frame before this attempt read anything else."""
+
+def _exit_for(exc: BaseException) -> int:
+    if isinstance(exc, (WsTimeout, ApiTimeout)):
+        return Exit.TIMEOUT
+    if isinstance(exc, WsProtocolError):
+        return Exit.PROTOCOL
+    return Exit.BACKEND
+
+
+def _rejected_resume(message: str) -> bool:
+    text = message.lower()
+    return (
+        "session expired" in text
+        or "session token mismatch" in text
+        or "session token user mismatch" in text
+        or "scope mismatch" in text
+    )
 
 
 class Repl:
@@ -35,12 +73,12 @@ class Repl:
         self.access = access
         self._started = False
         self._client: WsClient | None = None
-        self._seen_complete = False
+        self._announced: str | None = None
         self._resume: tuple[str, int] | None = None
         self._resume_sent = False
         self._new_chat = False
         self._reported: str | None = None
-        self._got_frame = False
+        self._streamed = False
 
     def run(self) -> int:
         entry = creds.load(self.app)
@@ -100,8 +138,9 @@ class Repl:
     async def _turn(self, text: str) -> int | None:
         frame = self._chat_frame(text)
         self._new_chat = bool(frame.get("startNew"))
+        self._streamed = False
+        sent = False
         for _attempt in range(3):
-            self._got_frame = False
             try:
                 status = await self._open()
             except asyncio.CancelledError:
@@ -111,22 +150,28 @@ class Repl:
             resume_sent = self._resume_sent
             self._resume_sent = False
             try:
-                await self._client.send(frame)
-                await self._read_until_end(resume_pending=resume_sent)
+                just_sent = False
+                if not sent:
+                    await self._client.send(frame)
+                    sent = True
+                    just_sent = True
+                    self._started = True
+                    self._new_chat = False
+                await self._read_until_end(resume_pending=resume_sent and just_sent)
             except asyncio.CancelledError:
                 return await self._on_cancel()
             except AuthRejected:
                 return await self._interrupted()
-            except SessionExpired:
-                await self._drop()
-                self._resume = None
-                continue
             except WsClosed:
-                if self._got_frame:
-                    err("connection lost")
+                client = self._client
+                if sent:
+                    if client is not None and isinstance(client.session_token, str):
+                        self._resume = (client.session_token, client.last_seq)
+                        await self._drop()
+                        continue
+                    err("request interrupted; resend")
                     await self._drop()
                     return None
-                client = self._client
                 if client is not None and isinstance(client.session_token, str):
                     self._resume = (client.session_token, client.last_seq)
                 else:
@@ -135,7 +180,7 @@ class Repl:
                 continue
             except WsError as exc:
                 err(str(exc))
-                return Exit.BACKEND
+                return _exit_for(exc)
             return None
         err("connection lost")
         await self._drop()
@@ -149,6 +194,9 @@ class Repl:
 
     async def _open(self) -> int | None:
         client = self._client
+        if client is not None:
+            # the loop idles between turns: let a server close that already arrived be seen
+            await asyncio.sleep(0.05)
         if client is not None and not client.closed:
             return None
         if (
@@ -183,7 +231,7 @@ class Repl:
                 return Exit.AUTH
             except (ApiError, WsError) as exc:
                 err(str(exc))
-                return Exit.BACKEND
+                return _exit_for(exc)
 
     async def _on_cancel(self) -> int | None:
         client = self._client
@@ -220,36 +268,34 @@ class Repl:
             return Exit.AUTH
         except (ApiError, WsError) as exc:
             err(str(exc))
-            return Exit.BACKEND
+            return _exit_for(exc)
         err("request interrupted; resend")
         return None
 
     async def _read_until_end(self, *, resume_pending: bool = False) -> None:
-        streamed = False
         while True:
             frame = await self._client.recv()
-            self._got_frame = True
             if resume_pending:
                 resume_pending = False
                 message = frame.get("message")
                 if (
                     frame.get("type") == "error"
                     and isinstance(message, str)
-                    and "session expired" in message.lower()
+                    and _rejected_resume(message)
                 ):
-                    raise SessionExpired()
+                    continue
             kind = frame.get("type")
             if kind == "token":
                 content = frame.get("content")
                 if isinstance(content, str):
                     out(content, end="")
-                    streamed = True
+                    self._streamed = True
                 continue
             if kind == "container_session":
                 continue
             if kind == "complete":
                 message = frame.get("message")
-                if not streamed and isinstance(message, str):
+                if not self._streamed and isinstance(message, str):
                     out(message)
                 else:
                     out("")
@@ -269,28 +315,39 @@ class Repl:
             if kind == "cancelled":
                 out("cancelled")
                 return
+            if kind in _BLOCKED_KINDS or kind in _LINK_KINDS:
+                if kind in _BLOCKED_KINDS:
+                    self._report("blocked")
+                out(f"{kind}: answer in the web app: {self._card_url(frame)}")
+                return
             if isinstance(kind, str):
                 notice(kind)
 
     def _chat_frame(self, message: str) -> dict:
         if self.conversation_id:
-            frame = chat_frame(message, conversation_id=self.conversation_id)
-        elif not self._started:
-            frame = chat_frame(message, start_new=True)
-        else:
-            frame = chat_frame(message)
-        self._started = True
-        return frame
+            return chat_frame(message, conversation_id=self.conversation_id)
+        if not self._started:
+            return chat_frame(message, start_new=True)
+        return chat_frame(message)
 
     def _announce(self) -> None:
-        if self._seen_complete:
-            return
-        self._seen_complete = True
         conversation_id = self.conversation_id
         if not isinstance(conversation_id, str) or conversation_id == "":
             return
+        if conversation_id == self._announced:
+            return
+        self._announced = conversation_id
         quoted = urllib.parse.quote(conversation_id, safe="")
         out(f"web: {self.app}/coco?session=" + quoted)
+
+    def _card_url(self, frame: dict) -> str:
+        conversation_id = frame.get("conversationId")
+        if not isinstance(conversation_id, str) or conversation_id == "":
+            conversation_id = self.conversation_id
+        if not isinstance(conversation_id, str) or conversation_id == "":
+            return f"{self.app}/coco"
+        quoted = urllib.parse.quote(conversation_id, safe="")
+        return f"{self.app}/coco?session={quoted}"
 
     async def _drop(self) -> None:
         client = self._client
