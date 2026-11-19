@@ -12,7 +12,7 @@ from coco.repl import Repl
 
 
 def _read_parser(parent, name: str):
-    parser = parent.add_parser(name)
+    parser = parent.add_parser(name, allow_abbrev=False)
     parser.add_argument("--app", default=argparse.SUPPRESS)
     parser.add_argument("--json", action="store_true")
     return parser
@@ -25,27 +25,27 @@ def _write_parser(parent, name: str):
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="coco")
+    parser = argparse.ArgumentParser(prog="coco", allow_abbrev=False)
     parser.add_argument("--app", default=None)
     parser.add_argument("--conversation", default=None)
     sub = parser.add_subparsers(dest="cmd")
 
-    login_parser = sub.add_parser("login")
+    login_parser = sub.add_parser("login", allow_abbrev=False)
     login_parser.add_argument("--no-browser", action="store_true")
     login_parser.add_argument("--app", default=argparse.SUPPRESS)
 
-    logout_parser = sub.add_parser("logout")
+    logout_parser = sub.add_parser("logout", allow_abbrev=False)
     logout_parser.add_argument("--app", default=argparse.SUPPRESS)
 
-    whoami_parser = sub.add_parser("whoami")
+    whoami_parser = sub.add_parser("whoami", allow_abbrev=False)
     whoami_parser.add_argument("--app", default=argparse.SUPPRESS)
 
-    open_parser = sub.add_parser("open")
+    open_parser = sub.add_parser("open", allow_abbrev=False)
     open_parser.add_argument("page")
     open_parser.add_argument("--app", default=argparse.SUPPRESS)
 
-    strategies = sub.add_parser("strategies")
-    strategies_sub = strategies.add_subparsers(dest="sub")
+    strategies = sub.add_parser("strategies", allow_abbrev=False)
+    strategies_sub = strategies.add_subparsers(dest="sub", required=True)
     strategies_list = _read_parser(strategies_sub, "list")
     strategies_list.add_argument("--status")
     strategies_list.add_argument("--include-archived", action="store_true")
@@ -61,8 +61,8 @@ def main(argv: list[str] | None = None) -> int:
     strategies_run = _write_parser(strategies_sub, "run")
     strategies_run.add_argument("id")
 
-    tasks = sub.add_parser("tasks")
-    tasks_sub = tasks.add_subparsers(dest="sub")
+    tasks = sub.add_parser("tasks", allow_abbrev=False)
+    tasks_sub = tasks.add_subparsers(dest="sub", required=True)
     tasks_list = _read_parser(tasks_sub, "list")
     tasks_list.add_argument("--board-status", action="append", dest="board_status")
     tasks_list.add_argument("--source", action="append")
@@ -80,8 +80,8 @@ def main(argv: list[str] | None = None) -> int:
     tasks_execute = _write_parser(tasks_sub, "execute")
     tasks_execute.add_argument("ref")
 
-    chats = sub.add_parser("chats")
-    chats_sub = chats.add_subparsers(dest="sub")
+    chats = sub.add_parser("chats", allow_abbrev=False)
+    chats_sub = chats.add_subparsers(dest="sub", required=True)
     chats_list = _read_parser(chats_sub, "list")
     chats_list.add_argument("--limit", type=int)
     chats_list.add_argument("--offset", type=int)

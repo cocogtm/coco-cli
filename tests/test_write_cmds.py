@@ -26,7 +26,7 @@ def _hits(fake_api, path: str) -> list[dict]:
     return [row for row in fake_api.requests if row["path"].split("?")[0] == path]
 
 
-def _forbid_input(_prompt: str) -> str:
+def _forbid_input(_prompt: str = "") -> str:
     raise AssertionError("input called")
 
 
@@ -38,8 +38,7 @@ def test_decline_sends_nothing_and_accept_posts_pause(
     answers = iter(["n", "n", "n", "n", "y"])
     seen: list[str] = []
 
-    def answer(prompt: str) -> str:
-        seen.append(prompt)
+    def answer(prompt: str = "") -> str:
         return next(answers)
 
     monkeypatch.setattr("builtins.input", answer)
@@ -55,15 +54,15 @@ def test_decline_sends_nothing_and_accept_posts_pause(
         code = main(argv)
         captured = capsys.readouterr()
         assert code == 0
-        assert "cancelled" in captured.out
+        assert "cancelled" in captured.err
         assert _hits(fake_api, path) == []
+        seen.append(captured.err)
 
-    assert seen == [
-        "pause strategy S1? [y/N] ",
-        "create task 'Title'? [y/N] ",
-        "run task REF? [y/N] ",
-        "delete chat C1? [y/N] ",
-    ]
+    for text, prompt in zip(
+        seen,
+        ["pause strategy S1", "create task 'Title'", "run task REF", "delete chat C1"],
+    ):
+        assert f"{prompt}? [y/N]" in text
 
     code = main(["strategies", "pause", "S1", "--reason", "r", "--note", "n", "--app", app])
     captured = capsys.readouterr()
@@ -74,7 +73,7 @@ def test_decline_sends_nothing_and_accept_posts_pause(
     assert hits[0]["method"] == "POST"
     assert hits[0]["body"] == {"reason": "r", "note": "n"}
     assert "paused" in captured.out
-    assert seen[-1] == "pause strategy S1? [y/N] "
+    assert "pause strategy S1? [y/N]" in captured.err
     assert cfg_home.is_dir()
 
 
@@ -107,21 +106,21 @@ def test_yes_skips_prompt_for_run_execute_and_delete(
     assert run_hits[0]["method"] == "POST"
     assert run_hits[0]["path"] == "/api/strategies/S1/run-now"
     assert run_hits[0]["body"] == {}
-    assert "--yes" in run_out.out
+    assert "--yes" in run_out.err
 
     assert exec_code == 0
     assert len(exec_hits) == 1
     assert exec_hits[0]["method"] == "POST"
     assert exec_hits[0]["path"] == "/api/tasks/by-ref/REF/execute"
     assert exec_hits[0]["body"] == {}
-    assert "--yes" in exec_out.out
+    assert "--yes" in exec_out.err
 
     assert del_code == 0
     assert len(del_hits) == 1
     assert del_hits[0]["method"] == "DELETE"
     assert del_hits[0]["path"] == "/api/conversations/C1"
     assert del_hits[0]["body"] is None
-    assert "--yes" in del_out.out
+    assert "--yes" in del_out.err
     assert cfg_home.is_dir()
 
 
@@ -215,7 +214,6 @@ def test_conflict_and_forbidden_exit_1(fake_api, cfg_home, capsys, monkeypatch) 
     forbidden_out = capsys.readouterr()
 
     assert conflict == 1
-    assert conflict_out.out == "" or "--yes" in conflict_out.out
     assert "Task is not runnable" in conflict_out.err
     assert forbidden == 1
     assert forbidden != 2
@@ -229,7 +227,7 @@ def test_eof_requires_yes_and_sends_nothing(
     app = fake_api.url
     _sign_in(app)
 
-    def boom(_prompt: str) -> str:
+    def boom(_prompt: str = "") -> str:
         raise EOFError
 
     monkeypatch.setattr("builtins.input", boom)
@@ -245,10 +243,8 @@ def test_eof_requires_yes_and_sends_nothing(
 def test_resume_encodes_id_and_posts_note(fake_api, cfg_home, capsys, monkeypatch) -> None:
     app = fake_api.url
     _sign_in(app)
-    seen: list[str] = []
 
-    def answer(prompt: str) -> str:
-        seen.append(prompt)
+    def answer(prompt: str = "") -> str:
         return "Yes"
 
     monkeypatch.setattr("builtins.input", answer)
@@ -266,7 +262,7 @@ def test_resume_encodes_id_and_posts_note(fake_api, cfg_home, capsys, monkeypatc
     assert len(hits) == 1
     assert hits[0]["method"] == "POST"
     assert hits[0]["body"] == {"note": "back"}
-    assert seen == [f"resume strategy {ident}? [y/N] "]
+    assert f"resume strategy {ident}? [y/N]" in captured.err
     assert "resumed" in captured.out
     assert REFRESH not in captured.out
     assert ACCESS not in captured.out

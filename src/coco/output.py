@@ -22,9 +22,31 @@ def redact_text(text: str) -> str:
     return _SESSION_EQ.sub(r"\1***", redacted)
 
 
-def out(text: str, end: str = "\n") -> None:
+_SECRET_KEYS = frozenset(
+    {"apikey", "token", "accesstoken", "refreshtoken", "sessiontoken", "secret",
+     "clientsecret", "password", "authorization", "codeverifier", "bearer"}
+)
+
+
+def redact_obj(value):
+    """Mask secret-named keys and token-shaped strings, recursively, before serializing."""
+    if isinstance(value, dict):
+        return {
+            key: "***"
+            if isinstance(key, str) and key.replace("_", "").replace("-", "").lower() in _SECRET_KEYS
+            else redact_obj(item)
+            for key, item in value.items()
+        }
+    if isinstance(value, list):
+        return [redact_obj(item) for item in value]
+    if isinstance(value, str):
+        return redact_text(value)
+    return value
+
+
+def out(text: str, end: str = "\n", *, redacted: bool = False) -> None:
     stream = sys.stdout
-    stream.write(redact_text(text))
+    stream.write(text if redacted else redact_text(text))
     stream.write(end)
     stream.flush()
 

@@ -40,20 +40,26 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 _OPENER = urllib.request.build_opener(_NoRedirect)
 
 _CODE = re.compile(r"[a-z][a-z0-9_]{0,63}")
+_ACCESS_TOKEN = re.compile(r"[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*")
+
+
+def is_access_token(token: object) -> bool:
+    """JWT shape check shared by REST bearer and WebSocket subprotocol use."""
+    return isinstance(token, str) and _ACCESS_TOKEN.fullmatch(token) is not None
 
 
 def _visible_message(message: str | None) -> str:
     if not isinstance(message, str):
         return ""
     stripped = "".join(ch for ch in message if unicodedata.category(ch) != "Cc")
-    return redact_text(stripped[:200])
+    return redact_text(stripped)[:200]
 
 
 def _error_detail(err: urllib.error.HTTPError) -> tuple[str | None, str | None]:
     """One body read. `detail` is a code string, a message string, or {code, message}."""
     try:
         raw = err.read()
-    except OSError:
+    except (OSError, http.client.HTTPException):
         return None, None
     finally:
         err.close()
@@ -110,13 +116,17 @@ def _post_json(
     method: str = "POST",
     allow_list: bool = False,
     timeout: float = 10,
+    resource: bool = False,
 ) -> dict | list:
+    """`resource` requests may surface the server's message; credential calls never do."""
     headers = {"Accept": "application/json"}
     data = None
     if body is not None:
         data = json.dumps(body).encode("utf-8")
         headers["Content-Type"] = "application/json"
     if bearer:
+        if not is_access_token(bearer):
+            raise AuthError(0)
         headers["Authorization"] = f"Bearer {bearer}"
     request = urllib.request.Request(url, data=data, headers=headers, method=method)
     try:
@@ -127,6 +137,8 @@ def _post_json(
             err.close()
             raise ApiError("unexpected redirect") from None
         code, message = _error_detail(err)
+        if not resource:
+            message = None
         if code == "invalid_grant" and err.code in (400, 401):
             raise InvalidGrant(err.code) from None
         # 403 with a server code/message is an API failure (exit 1), not a dead login.
@@ -138,19 +150,27 @@ def _post_json(
         raise ApiError(_http_error_text(err.code, code, message)) from None
     except TimeoutError:
         raise ApiTimeout("request timed out") from None
+    except urllib.error.URLError as exc:
+        if isinstance(exc.reason, TimeoutError):
+            raise ApiTimeout("request timed out") from None
+        raise ApiError("request failed") from None
     except (OSError, http.client.HTTPException):
         raise ApiError("request failed") from None
     if not raw.strip():
         return {}
-    try:
-        parsed = json.loads(raw)
-    except json.JSONDecodeError:
-        raise ApiError("invalid response") from None
+    parsed = _parse_body(raw)
     if isinstance(parsed, dict):
         return parsed
     if allow_list and isinstance(parsed, list):
         return parsed
     raise ApiError("invalid response")
+
+
+def _parse_body(raw: bytes):
+    try:
+        return json.loads(raw)
+    except ValueError:
+        raise ApiError("invalid response") from None
 
 
 def _with_query(url: str, query: dict | None) -> str:
@@ -237,14 +257,17 @@ class AccessToken:
         timeout: float = 10,
     ) -> dict | list:
         url = _with_query(_join(self.app, path), query)
+        bearer = self.get()
         try:
             return _post_json(
-                url, body, self.get(), method=method, allow_list=True, timeout=timeout
+                url, body, bearer, method=method, allow_list=True, timeout=timeout,
+                resource=True,
             )
         except AuthError as err:
             if err.status != 401 or isinstance(err, InvalidGrant):
                 raise
             self._pull()
             return _post_json(
-                url, body, self._token, method=method, allow_list=True, timeout=timeout
+                url, body, self._token, method=method, allow_list=True, timeout=timeout,
+                resource=True,
             )

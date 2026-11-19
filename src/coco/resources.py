@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import json
+import sys
+import unicodedata
 import urllib.parse
 
 from coco import creds
-from coco.authapi import AccessToken, ApiError, AuthError
+from coco.authapi import AccessToken, ApiError, ApiTimeout, AuthError
 from coco.config import Exit
-from coco.output import err, out
+from coco.output import err, out, redact_obj, redact_text
 
 _EXPIRED = "Your CLI login expired or was revoked. Run `coco login`."
 _COUNTS = ("runs", "events", "pendingApprovals")
@@ -41,11 +43,15 @@ def run(app: str, args, *, access=None) -> int:
     except AuthError:
         err(_EXPIRED)
         return Exit.AUTH
+    except ApiTimeout as exc:
+        err(str(exc))
+        return Exit.TIMEOUT
     except ApiError as exc:
         err(str(exc))
         return Exit.BACKEND
+    payload = redact_obj(payload)
     if getattr(args, "json", False):
-        out(json.dumps(payload, sort_keys=True, indent=2))
+        out(json.dumps(payload, sort_keys=True, indent=2), redacted=True)
     elif writing:
         _wrote(args, payload)
     else:
@@ -73,21 +79,27 @@ def _get(access: AccessToken, args):
     raise ApiError("unknown command")
 
 
-def _confirm(args) -> int | None:
-    if getattr(args, "yes", False):
-        if getattr(args, "json", False):
-            err(_YES)
-        else:
-            out(_YES)
-        return None
+def _interactive() -> bool:
     try:
-        answer = input(_prompt(args))
+        return bool(sys.stdin.isatty())
+    except (AttributeError, ValueError):
+        return False
+
+
+def _confirm(args) -> int | None:
+    if getattr(args, "yes", False) and not _interactive():
+        err(_YES)
+        return None
+    sys.stderr.write(redact_text(_prompt(args)))
+    sys.stderr.flush()
+    try:
+        answer = input()
     except EOFError:
         err("confirmation required; pass --yes")
         return Exit.BACKEND
     if answer.strip().casefold() in {"y", "yes"}:
         return None
-    out("cancelled")
+    err("cancelled")
     return Exit.OK
 
 
@@ -106,7 +118,8 @@ def _prompt(args) -> str:
         action, target = "run task", args.ref
     else:
         action, target = "delete chat", args.id
-    return f"{action} {target}? [y/N] "
+    text = f"{action} {target}? [y/N] "
+    return "".join(" " if unicodedata.category(ch) == "Cc" else ch for ch in text)
 
 
 def _mutate(access: AccessToken, args):

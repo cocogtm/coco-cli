@@ -5,10 +5,11 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import re
 
 from websockets.asyncio.client import connect as ws_connect
 from websockets.exceptions import ConnectionClosed, InvalidHandshake, InvalidStatus
+
+from coco.authapi import is_access_token
 
 _SILENT = logging.Logger("coco.ws")  # noqa: LOG001 - standalone on purpose, not in the hierarchy
 _SILENT.setLevel(logging.CRITICAL + 1)
@@ -41,7 +42,6 @@ class _NoRedirectConnect(ws_connect):
         return exc
 
 
-_ACCESS_TOKEN = re.compile(r"[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*")
 
 
 def build_ws_url(app: str) -> str:
@@ -98,7 +98,7 @@ class WsClient:
         self, resume: tuple[str, int] | None = None, new_chat: bool = False
     ) -> None:
         token = self.access.get()
-        if not isinstance(token, str) or _ACCESS_TOKEN.fullmatch(token) is None:
+        if not is_access_token(token):
             raise AuthRejected()
         url = build_ws_url(self.app)
         try:
