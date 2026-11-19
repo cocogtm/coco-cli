@@ -51,7 +51,7 @@ def is_access_token(token: object) -> bool:
 def _visible_message(message: str | None) -> str:
     if not isinstance(message, str):
         return ""
-    stripped = "".join(ch for ch in message if unicodedata.category(ch) != "Cc")
+    stripped = "".join(ch for ch in message[:2000] if unicodedata.category(ch) != "Cc")
     return redact_text(stripped)[:200]
 
 
@@ -59,6 +59,8 @@ def _error_detail(err: urllib.error.HTTPError) -> tuple[str | None, str | None]:
     """One body read. `detail` is a code string, a message string, or {code, message}."""
     try:
         raw = err.read()
+    except TimeoutError:
+        raise ApiTimeout("request timed out") from None
     except (OSError, http.client.HTTPException):
         return None, None
     finally:
@@ -137,13 +139,15 @@ def _post_json(
             err.close()
             raise ApiError("unexpected redirect") from None
         code, message = _error_detail(err)
+        usable = bool(code) or _visible_message(message) != ""
         if not resource:
             message = None
+            if code not in ("invalid_grant", "not_found"):
+                code = None  # auth endpoints echo no server text, not even code-shaped detail
         if code == "invalid_grant" and err.code in (400, 401):
             raise InvalidGrant(err.code) from None
         # 403 with a server code/message is an API failure (exit 1), not a dead login.
         # invalid_grant stays an auth failure on every status that carries it.
-        usable = bool(code) or _visible_message(message) != ""
         auth_403 = err.code == 403 and (code == "invalid_grant" or not usable)
         if err.code == 401 or auth_403:
             raise AuthError(err.code) from None

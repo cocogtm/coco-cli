@@ -188,3 +188,67 @@ def test_incomplete_read_and_bad_utf8_are_fixed_errors(fake_api, cfg_home, capsy
     with pytest.raises(authapi.ApiError):
         authapi._parse_body(b"\xff\xfe")
     assert resources  # imported for patch targets
+
+
+# --- COC-2269 r2 ---------------------------------------------------------------
+
+
+def test_human_show_keeps_fields_after_authorization_string(fake_api, cfg_home, capsys) -> None:
+    app = fake_api.url
+    _sign_in(app)
+    fake_api.handlers["/api/strategies/S1"] = lambda _r: (
+        200,
+        {"id": "T1", "meta": {"note": "Authorization: Bearer x", "after": "KEEPME"}},
+    )
+    assert main(["strategies", "show", "S1", "--app", app]) == 0
+    text = capsys.readouterr().out
+    assert "KEEPME" in text
+    assert "Bearer x" not in text
+
+
+def test_token_shaped_json_keys_are_masked(fake_api, cfg_home, capsys) -> None:
+    app = fake_api.url
+    _sign_in(app)
+    fake_api.handlers["/api/tasks/by-ref/T1"] = lambda _r: (
+        200,
+        {"id": "T1", "meta": {"coco_cli_SECRETKEY123": 1}},
+    )
+    assert main(["tasks", "show", "T1", "--json", "--app", app]) == 0
+    assert "SECRETKEY123" not in capsys.readouterr().out
+
+
+def test_auth_endpoint_code_shaped_detail_is_not_echoed(fake_api, cfg_home) -> None:
+    fake_api.handlers["/api/auth/cli/token"] = lambda _r: (400, {"detail": "login_code_abc123"})
+    with pytest.raises(authapi.ApiError) as exc:
+        authapi.exchange(fake_api.url, "c", "v")
+    assert "abc123" not in str(exc.value)
+
+
+def test_error_body_read_timeout_exits_3(fake_api, cfg_home, monkeypatch) -> None:
+    app = fake_api.url
+    _sign_in(app)
+
+    class Slow(urllib.error.HTTPError):
+        def read(self, *_a):
+            raise TimeoutError("timed out")
+
+    def boom(*_a, **_k):
+        raise Slow("http://x", 503, "unavailable", {}, None)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(authapi._OPENER, "open", boom)
+    assert main(["tasks", "list", "--app", app]) == 3
+
+
+def test_refresh_403_with_message_is_backend_error_exit_1(fake_api, cfg_home) -> None:
+    app = fake_api.url
+    _sign_in(app)
+    fake_api.handlers["/api/auth/cli/refresh"] = lambda _r: (403, {"detail": "Policy denied this"})
+    assert main(["tasks", "list", "--app", app]) == 1
+
+
+def test_masking_long_candidate_prefixes_is_fast() -> None:
+    import time
+
+    start = time.monotonic()
+    authapi._visible_message("eyJ" * 200_000)
+    assert time.monotonic() - start < 2

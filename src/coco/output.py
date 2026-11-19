@@ -32,7 +32,7 @@ def redact_obj(value):
     """Mask secret-named keys and token-shaped strings, recursively, before serializing."""
     if isinstance(value, dict):
         return {
-            key: "***"
+            (redact_text(key) if isinstance(key, str) else key): "***"
             if isinstance(key, str) and key.replace("_", "").replace("-", "").lower() in _SECRET_KEYS
             else redact_obj(item)
             for key, item in value.items()
