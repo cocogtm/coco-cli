@@ -1109,31 +1109,73 @@ def test_frame_with_a_non_string_type_before_session_is_skipped(fake_ws, fake_ap
     assert asyncio.run(go()) == []
 
 
-def test_ctrl_c_while_retiring_the_old_socket_returns_to_the_prompt(
-    fake_ws, fake_api, cfg_home
+def test_complete_then_token_expired_during_a_stalled_cancel_write_keeps_the_answer_and_clears_the_token(
+    fake_ws, fake_api, cfg_home, monkeypatch
 ) -> None:
+    monkeypatch.setattr(repl_mod, "_DRAIN", 0.4)
+    release = threading.Event()
+
+    async def on_chat(ws, _frame: dict) -> None:
+        await ws.send(json.dumps({"type": "token", "content": "hi ", "seq": 1}))
+        while not release.is_set():
+            await asyncio.sleep(0.01)
+        await ws.send(json.dumps({"type": "complete", "conversationId": "C1", "message": "the answer", "seq": 2}))
+        await ws.close(4401, "Token expired")
+
+    fake_ws.on_chat = on_chat
     save(fake_ws.url, {"refreshToken": "coco_cli_RT"})
     repl = _repl(fake_ws, fake_api)
 
     async def go():
+        try:
+            await _wait_for_token(repl)
+
+            async def stalled(_frame):
+                release.set()
+                await asyncio.sleep(3600)
+
+            repl._client.send = stalled
+            await asyncio.wait_for(repl._on_cancel(), 3)
+            return repl.access._token
+        finally:
+            await repl._drop()
+
+    assert asyncio.run(go()) is None  # the rejected JWT is not reused
+    assert repl.conversation_id == "C1"  # ...and the answer that landed first is kept
+
+
+def _slow_transport_close(client, finished: list) -> None:
+    ws, original = client._ws, client._ws.close
+
+    async def slow(*args, **kwargs):
+        await asyncio.sleep(0.2)
+        finished.append(1)
+        await original(*args, **kwargs)
+
+    ws.close = slow
+
+
+@pytest.mark.parametrize("via_turn", [True, False])
+def test_ctrl_c_while_retiring_a_cancelled_turn_still_closes_the_real_transport(
+    fake_ws, fake_api, cfg_home, via_turn
+) -> None:
+    save(fake_ws.url, {"refreshToken": "coco_cli_RT"})
+    repl = _repl(fake_ws, fake_api)
+    finished: list = []
+
+    async def go():
         await repl._open()
-        old = repl._client
-        repl._owed = "C1"
-        closing = asyncio.Event()
-        real_close = old.close
+        _slow_transport_close(repl._client, finished)
+        if via_turn:
+            repl._owed = "A"  # a cancelled turn is owed: the next chat retires its socket first
+            task = asyncio.ensure_future(repl._turn("again"))
+        else:
+            task = asyncio.ensure_future(repl._retire())  # what /new and /open run
+        await asyncio.sleep(0.05)
+        task.cancel()  # Ctrl-C mid-close
+        result = await asyncio.wait_for(task, 3)
+        await repl._drop()
+        return result
 
-        async def slow_close():
-            closing.set()
-            await asyncio.sleep(3600)
-            await real_close()
-
-        old.close = slow_close
-        task = asyncio.ensure_future(repl._turn("B"))
-        await asyncio.wait_for(closing.wait(), 3)
-        old.close = real_close  # the finishing close must work
-        task.cancel()  # Ctrl-C while B retires A's socket
-        status = await asyncio.wait_for(task, 3)
-        assert old.closed
-        return status
-
-    assert asyncio.run(go()) is None
+    assert asyncio.run(go()) in (None, True)  # back at the prompt, not cancelled out of the REPL
+    assert finished == [1]  # the one close ran to the underlying transport

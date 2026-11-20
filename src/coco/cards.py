@@ -8,6 +8,7 @@ Nothing here answers for the user: no default, no approve-all, no mode-dependent
 from __future__ import annotations
 
 import json
+import unicodedata
 from dataclasses import dataclass, field
 
 from coco.output import err, redact_approval
@@ -97,6 +98,7 @@ def _index(answer: str, low: int, high: int) -> int | None:
     """A menu number, or None; an over-long digit run raises ValueError, which also re-prompts."""
     if not answer.isdecimal():
         return None
+    answer = answer.lstrip("".join(c for c in answer if unicodedata.decimal(c, None) == 0)) or "0"
     try:
         n = int(answer)
     except ValueError:

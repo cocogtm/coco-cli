@@ -438,9 +438,9 @@ def test_chat_after_a_cancelled_first_turn_starts_a_new_conversation(fake_ws, fa
 
     repl = Repl(fake_ws.url, read_line=read_line, access=AccessToken(fake_api.url, "coco_cli_RT"))
     assert repl.run() == 0
-    frames = fake_ws.conns[-1]["frames"]
-    assert {"type": "session_ready", "newChat": True} in frames
-    assert any(f["type"] == "chat" and f.get("startNew") for f in frames)
+    assert len(fake_ws.conns) == 2  # A's socket is retired; B talks on a fresh one
+    frames = fake_ws.conns[1]["frames"]
+    assert next(f for f in frames if f["type"] == "chat" and f["message"] == "again").get("startNew")
 
 
 def test_revoke_recorded_while_retiring_ends_the_prompt_without_input(cfg_home) -> None:

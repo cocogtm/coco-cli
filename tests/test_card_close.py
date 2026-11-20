@@ -153,9 +153,17 @@ def test_line_typed_at_a_cancelled_card_prompt_is_never_sent_as_chat(
     sent, calls, shown = _cancelled_card_line("n", before_prompt=before_prompt, capsys=capsys)
     assert sent == "chat line"  # the card answer is not chat; the next line typed at `> ` is
     assert calls[1:] == ["> "]  # the stale card reader, then exactly one real `> ` prompt
-    assert '"n" was not sent' in shown  # the user is told, not silently dropped
+    assert "your line was not sent" in shown  # the user is told, not silently dropped
+    assert '"n"' not in shown  # ...but the discarded line is never echoed
     if not before_prompt:  # the dead card prompt is still on screen: say what happened
         assert "card closed; type a line to continue" in shown
+
+
+@pytest.mark.parametrize("before_prompt", [False, True])
+def test_discarded_card_line_with_a_credential_is_never_echoed(cfg_home, capsys, before_prompt) -> None:
+    _, _, shown = _cancelled_card_line("/open /cb?code=EXAMPLE", before_prompt=before_prompt, capsys=capsys)
+    assert "EXAMPLE" not in shown
+    assert "your line was not sent" in shown
 
 
 def test_ctrl_c_during_the_herdr_report_never_shows_the_card_prompt(cfg_home) -> None:

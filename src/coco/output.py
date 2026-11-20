@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 import sys
+import urllib.parse
 
 _COCO_TOKEN = re.compile(r"coco\.token\.\S+")
 _CLI_TOKEN = re.compile(r"coco_cli_[A-Za-z0-9_-]+")
@@ -71,8 +72,33 @@ def redact_approval(value):
         text = _SECRET_ASSIGN.sub(lambda m: f"{m.group(1)}=[redacted]", text)
         text = _CLI_TOKEN.sub("[redacted]", text)
         text = _CODE_ASSIGN.sub(lambda m: f"{m.group(1)}[redacted]", text)
-        return _COOKIE.sub(lambda m: f"{m.group(1)}=[redacted]", text)
+        return _guard_lines(_COOKIE.sub(lambda m: f"{m.group(1)}=[redacted]", text))
     return value
+
+
+_GUARD_KEY = re.compile(  # left boundary keeps statuscode / exit_code / country_code / zipcode
+    r"(?<![a-z0-9_])(?:code|auth_code|authorization_code|code_verifier|codeverifier|verifier"
+    r"|api[_-]?key|access[_-]?token|refresh[_-]?token|session[_-]?token|client[_-]?secret"
+    r"|token|secret|password|authorization|cookie|bearer)[\"']*\s*+[=:]\s*+"
+    r"(?!(?:\[redacted\]|\*\*\*)(?:[&#;,\s\"})\]]|$))"
+)
+_GUARD_MARK = "[redacted: line contains a credential field]"
+
+
+def _guard_lines(text: str) -> str:
+    """Fail closed: a line still showing a credential key after the targeted redactors is dropped whole."""
+    lines = []
+    for line in text.split("\n"):
+        view = line
+        for _ in range(3):
+            decoded = urllib.parse.unquote_plus(view)
+            if decoded == view:
+                break
+            view = decoded
+        if _GUARD_KEY.search(view.replace("\\", "").casefold()):
+            line = line[: len(line) - len(line.lstrip())] + _GUARD_MARK
+        lines.append(line)
+    return "\n".join(lines)
 
 
 _MAX_KEY = 256

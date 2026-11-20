@@ -350,3 +350,10 @@ def test_skip_still_declines_a_clarification() -> None:
 
     frame = {"taskId": "T1", "toolArgs": {"choices": ["a"]}}
     assert cards._clarify(frame, lambda _p: "/skip") == cards.approval_response_frame("T1", False)
+
+
+def test_thousands_of_leading_zeros_still_select_the_option() -> None:
+    from coco import cards
+
+    assert cards._index("0" * 5000 + "1", 1, 3) == 1
+    assert cards._index("０" * 5000 + "２", 1, 3) == 2

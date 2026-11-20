@@ -1,3 +1,5 @@
+import pytest
+
 from coco.output import out, redact_approval
 
 
@@ -54,7 +56,7 @@ def test_redact_approval_text_form_code_keys() -> None:
     ]
     for text in cases:
         shown = redact_approval(text)
-        assert "SECRETX" not in shown and "[redacted]" in shown, text
+        assert "SECRETX" not in shown and "[redacted" in shown, text
     keep = 'statusCode=200 "statusCode": 200 exit_code=1 errorCode=E1 country_code=US grant_type=authorization_code'
     assert redact_approval(keep) == keep
 
@@ -87,3 +89,32 @@ def test_approval_preview_redacts_url_comma_and_escaped_json_codes() -> None:
                         '{\\"statusCode\\":200} errorCode=E1 country_code=US'}}
     assert "statusCode" in "\n".join(cards._approval_lines(keep))
     assert "errorCode=E1 country_code=US" in "\n".join(cards._approval_lines(keep))
+
+
+_LEAK_LINES = [
+    "/cb?co%64e=EXAMPLE",
+    "co%64e=EXAMPLE&grant_type=x",
+    "/cb?code=x'EXAMPLE&state=s",
+    'Body: {"CoDe":"#EXAMPLE"}',
+    'Body: {\\"CodeVerifier\\":\\"EXAMPLE\\"}',
+    "payload 'code': 'a\\'b EXAMPLE'",
+    "/cb?co%2564e=EXAMPLE",
+    "  indented token = EXAMPLE",
+]
+
+
+@pytest.mark.parametrize("line", _LEAK_LINES)
+def test_redact_approval_fails_closed_on_any_credential_line(line) -> None:
+    for value in (line, f"first\n{line}\nlast"):
+        shown = redact_approval(value)
+        assert "EXAMPLE" not in shown
+        assert "[redacted" in shown
+    assert redact_approval(f"safe\n{line}").startswith("safe\n")
+
+
+@pytest.mark.parametrize(
+    "line",
+    ["statusCode: 200", "exit_code=1", "errorCode: E5", "country_code=DE", "zipCode: 10115", "the code is ready"],
+)
+def test_redact_approval_guard_leaves_non_credential_lines(line) -> None:
+    assert redact_approval(line) == line

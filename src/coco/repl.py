@@ -153,10 +153,8 @@ class Repl:
                 waiter.cancel()
 
     @staticmethod
-    def _not_sent(line: object) -> None:
-        shown = str(line)
-        shown = shown[:40] + "\u2026" if len(shown) > 40 else shown
-        err(f'(card closed \u2014 "{shown}" was not sent; type it again at > to send it as chat)')
+    def _not_sent(_line: object) -> None:
+        err("(card closed \u2014 your line was not sent; type it again at > to send it as chat)")
 
     def _orphaned(self, failed: bool, value: object) -> None:
         """Runs on the stale card thread: hand what it read to the prompt, which reports it (never chat)."""
@@ -236,7 +234,7 @@ class Repl:
             if self._owed_first and not self.conversation_id:
                 self._started = False
             self._owed, self._owed_first, self._resume = None, False, None
-            runner.run(self._drop())
+            runner.run(self._retire())
 
     def _finish(self, code: int) -> int:
         try:
@@ -356,12 +354,7 @@ class Repl:
             if self._owed_first and not self.conversation_id:
                 self._started = False  # the cancelled first chat never started a conversation: B must
             self._owed, self._owed_first, self._resume = None, False, None
-            retiring = self._client
-            try:
-                await self._drop()
-            except asyncio.CancelledError:  # Ctrl-C while retiring: finish the close, back to the prompt
-                if retiring is not None:
-                    await retiring.close()
+            if await self._retire():
                 return None
         frame = self._chat_frame(text)
         self._new_chat = bool(frame.get("startNew"))
@@ -555,6 +548,9 @@ class Repl:
                 return await self._mid_turn_close(closed or WsClosed("cancel not answered"))
             self._resume = None
             await self._drop()  # the stalled socket is not reused
+            first = client.first_close  # a 4401 that landed during the stalled write: the cached JWT is dead
+            if first is not None and isinstance(classify_close(*first), TokenExpired):
+                self.access.invalidate()
         except AuthRejected as exc:
             if isinstance(exc, LoginRevoked):
                 return await self._mid_turn_close(exc)
@@ -827,6 +823,27 @@ class Repl:
             return f"{self.app}/coco"
         quoted = urllib.parse.quote(conversation_id, safe="")
         return f"{self.app}/coco?session={quoted}"
+
+    async def _retire(self) -> bool:
+        """Close the owed client once and let Ctrl-C only cut the wait: True when interrupted."""
+        client = self._client
+        self._client = None
+        if client is None:
+            return False
+        task = asyncio.ensure_future(client.close())
+        interrupted = False
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            interrupted = True
+            try:
+                async with asyncio.timeout(_DRAIN):
+                    await asyncio.shield(task)  # the same close, not a second one on a detached socket
+            except (asyncio.CancelledError, TimeoutError):
+                pass
+        finally:
+            self._absorb(client)
+        return interrupted
 
     async def _drop(self) -> None:
         client = self._client
