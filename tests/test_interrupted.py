@@ -341,6 +341,24 @@ def test_bootstrap_review_card_does_not_end_the_next_turn(
     assert "meta_review" in out
 
 
+def test_bootstrap_notice_never_borrows_the_entered_conversation_target(
+    fake_ws, fake_api, cfg_home, capsys
+) -> None:
+    async def on_session(ws, _frame: dict) -> None:
+        await ws.send(json.dumps({"type": "meta_review", "cardId": "P1"}))
+        await ws.send(json.dumps({"type": "session", "token": "S1"}))
+
+    fake_ws.on_session = on_session
+    save(fake_ws.url, {"refreshToken": "coco_cli_RT"})
+    lines = iter(["/open /cb?code=CANARY", "hello", "/quit"])
+    repl = _repl(fake_ws, fake_api)
+    repl.read_line = lambda _p: next(lines)
+    repl.run()
+    captured = capsys.readouterr()
+    assert "meta_review: review in the web app" in captured.out
+    assert "CANARY" not in captured.out + captured.err
+
+
 def test_ctrl_c_racing_a_close_after_complete_shows_the_answer(
     fake_ws, fake_api, cfg_home, capsys
 ) -> None:
@@ -1086,6 +1104,67 @@ def test_buffered_token_expired_close_during_a_stalled_cancel_write_clears_the_t
             await repl._drop()
 
     assert asyncio.run(go()) is None  # the rejected JWT is not reused
+
+
+def test_refresh_503_after_a_buffered_token_expired_close_exits_auth(
+    fake_ws, fake_api, cfg_home, monkeypatch
+) -> None:
+    monkeypatch.setattr(repl_mod, "_DRAIN", 0.4)
+    release = threading.Event()
+
+    async def on_chat(ws, _frame: dict) -> None:
+        await ws.send(json.dumps({"type": "token", "content": "hi ", "seq": 1}))
+        while not release.is_set():
+            await asyncio.sleep(0.01)
+        await ws.send(json.dumps({"type": "complete", "conversationId": "C1", "message": "x", "seq": 2}))
+        await ws.close(4401, "Token expired")
+
+    fake_ws.on_chat = on_chat
+    save(fake_ws.url, {"refreshToken": "coco_cli_RT"})
+    repl = _repl(fake_ws, fake_api)
+
+    async def go():
+        try:
+            await _wait_for_token(repl)
+
+            async def stalled(_frame):
+                release.set()
+                await asyncio.sleep(3600)
+
+            repl._client.send = stalled
+            await asyncio.wait_for(repl._on_cancel(), 3)
+            fake_api.handlers["/api/auth/cli/refresh"] = lambda _req: (503, {"error": "down"})
+            return await asyncio.wait_for(repl._open(), 5)
+        finally:
+            await repl._drop()
+
+    assert asyncio.run(go()) == Exit.AUTH  # a refresh that fails after Token expired is auth, not backend
+
+
+def test_new_retires_the_owed_socket_through_run_even_when_ctrl_c_cuts_the_close(
+    fake_ws, fake_api, cfg_home, monkeypatch
+) -> None:
+    monkeypatch.setattr(repl_mod, "_DRAIN", 1.0)
+    finished: list = []
+
+    async def on_chat(ws, _frame: dict) -> None:
+        await ws.send(json.dumps({"type": "cancelled"}))  # the turn is cancelled: its socket is owed
+
+    fake_ws.on_chat = on_chat
+    save(fake_ws.url, {"refreshToken": "coco_cli_RT"})
+    repl = _repl(fake_ws, fake_api)
+    lines = iter(["hello", "/new", "/quit"])
+
+    def read_line(_prompt: str) -> str:
+        line = next(lines)
+        if line == "/new":
+            _slow_transport_close(repl._client, finished)
+            threading.Timer(0.1, os.kill, (os.getpid(), signal.SIGINT)).start()  # Ctrl-C mid-close
+        return line
+
+    repl.read_line = read_line
+    repl.run()
+    assert finished == [1]  # the real close ran to the transport; a plain _drop() would be cancelled
 
 
 def test_frame_with_a_non_string_type_before_session_is_skipped(fake_ws, fake_api, cfg_home) -> None:

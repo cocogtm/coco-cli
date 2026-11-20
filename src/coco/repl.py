@@ -142,10 +142,9 @@ class Repl:
         ended = asyncio.ensure_future(client.wait_ended())
         try:
             await asyncio.wait({waiter, ended}, return_when=asyncio.FIRST_COMPLETED)
-            if ended.done():  # the socket ended (even with input ready): a revoked login ends the run now
-                self._absorb(client)
-                if self._revoked_seen:
-                    raise _PromptEnded(await self._revoked())
+            self._absorb(client)  # either wakeup: the pump may have recorded a revoke with input ready
+            if self._revoked_seen:
+                raise _PromptEnded(await self._revoked())
             return await waiter
         finally:
             ended.cancel()
@@ -551,6 +550,7 @@ class Repl:
             first = client.first_close  # a 4401 that landed during the stalled write: the cached JWT is dead
             if first is not None and isinstance(classify_close(*first), TokenExpired):
                 self.access.invalidate()
+                self._after_expiry = True  # a refresh the server then rejects means revoked: Exit.AUTH
         except AuthRejected as exc:
             if isinstance(exc, LoginRevoked):
                 return await self._mid_turn_close(exc)
@@ -705,7 +705,7 @@ class Repl:
         kind = frame.get("type")
         if not (isinstance(kind, str) and kind in BOOTSTRAP_CARDS and not frame.get("conversationId")):
             return False
-        out(f"{kind}: review in the web app: {self._card_url(frame)}")
+        out(f"{kind}: review in the web app: {self.app}/coco")  # never the user-entered target
         return True
 
     def _ask(self, state: cards.Turn, prompt: str, gone: list | None = None) -> str:

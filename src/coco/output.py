@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 import sys
+import unicodedata
 import urllib.parse
 
 _COCO_TOKEN = re.compile(r"coco\.token\.\S+")
@@ -52,11 +53,18 @@ def clean(text: str) -> str:
     return _CONTROL.sub("", text)
 
 
+def _credential_name(name: object) -> bool:
+    return isinstance(name, str) and bool(_KEY.search(name) or _KEY_EXACT.match(name))
+
+
 def redact_approval(value):
     """Mirror the web approval card: sensitive keys and key=value text become [redacted]."""
     if isinstance(value, dict):
+        named = any(_credential_name(value.get(field)) for field in ("name", "key", "field"))  # a form entry
         return {
-            key: "[redacted]" if _KEY.search(str(key)) or _KEY_EXACT.match(str(key)) else redact_approval(item)
+            key: "[redacted]"
+            if _credential_name(str(key)) or (named and key in ("value", "body", "content"))
+            else redact_approval(item)
             for key, item in value.items()
         }
     if isinstance(value, list):
@@ -80,23 +88,40 @@ _GUARD_KEY = re.compile(  # left boundary keeps statuscode / exit_code / country
     r"(?<![a-z0-9_])(?:code|auth_code|authorization_code|code_verifier|codeverifier|verifier"
     r"|api[_-]?key|access[_-]?token|refresh[_-]?token|session[_-]?token|client[_-]?secret"
     r"|token|secret|password|authorization|cookie|bearer)[\"']*\s*+[=:]\s*+"
-    r"(?![\"']?(?:\[redacted\]|\*\*\*)(?:[&\s}]|[\"'](?:[\s,}\]&;]|$)|$))"
 )
+_GUARD_OPEN = re.compile(r"[\"']?$")  # the key's value starts on the next line
+_UNICODE_ESCAPE = re.compile(r"\\+u([0-9a-fA-F]{4})")
 _GUARD_MARK = "[redacted: line contains a credential field]"
 
 
+def _guard_view(line: str) -> str | None:
+    """The line as a decoder would read it (inspection only); None when decoding never settles."""
+
+    def strip(text: str) -> str:
+        return "".join(c for c in text if unicodedata.category(c) not in ("Cc", "Cf"))
+
+    view = _UNICODE_ESCAPE.sub(lambda m: chr(int(m.group(1), 16)), strip(line))
+    for _ in range(8):
+        decoded = urllib.parse.unquote_plus(view)
+        if decoded == view:
+            return unicodedata.normalize("NFKC", strip(view).replace("\\", "")).casefold()
+        view = decoded
+    return None
+
+
 def _guard_lines(text: str) -> str:
-    """Fail closed: a line still showing a credential key after the targeted redactors is dropped whole."""
+    """Fail closed: a line still showing a credential key after the targeted redactors is dropped whole,
+    and so is the next line when the key's value continues there."""
     lines = []
+    carry = False
     for line in text.split("\n"):
-        view = line
-        for _ in range(3):
-            decoded = urllib.parse.unquote_plus(view)
-            if decoded == view:
-                break
-            view = decoded
-        if _GUARD_KEY.search(view.replace("\\", "").casefold()):
+        view = _guard_view(line)
+        hit = None if view is None else _GUARD_KEY.search(view)
+        if view is None or hit or (carry and line.strip()):
             line = line[: len(line) - len(line.lstrip())] + _GUARD_MARK
+            carry = view is None or (hit is not None and _GUARD_OPEN.match(view[hit.end():]) is not None)
+        elif line.strip():
+            carry = False
         lines.append(line)
     return "\n".join(lines)
 

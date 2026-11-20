@@ -10,7 +10,7 @@ def test_out_strips_control_chars_keeps_newline_tab(capsys) -> None:
 
 def test_redact_approval_keys_and_values() -> None:
     got = redact_approval({"Api-Key": "k", "x": ["cookie: a=b", "ok"], "n": 3})
-    assert got == {"Api-Key": "[redacted]", "x": ["cookie: [redacted]", "ok"], "n": 3}
+    assert got == {"Api-Key": "[redacted]", "x": ["[redacted: line contains a credential field]", "ok"], "n": 3}
 
 
 def test_redact_approval_free_text_secret_assignments() -> None:
@@ -34,7 +34,7 @@ def test_redact_approval_quoted_secret_keys_in_prose() -> None:
 
 def test_redact_approval_quoted_keys_and_url_code_in_prose() -> None:
     got = redact_approval('Body: {"password":"hunter2"} then /cb?code=abc123&state=s')
-    assert "hunter2" not in got and "abc123" not in got and "state=s" in got
+    assert "hunter2" not in got and "abc123" not in got and "[redacted" in got  # whole line: no mask exemption
 
 
 def test_redact_approval_bare_code_keys_only() -> None:
@@ -68,7 +68,7 @@ def test_approval_preview_redacts_text_form_code() -> None:
              "payload": {"type": "api_call",
                          "full_arguments_preview": 'POST /token\nBody: {"code":"SECRETX"}\ncode=SECRETX&statusCode=200'}}
     shown = "\n".join(cards._approval_lines(frame))
-    assert "SECRETX" not in shown and "statusCode=200" in shown
+    assert "SECRETX" not in shown and "[redacted" in shown
 
 
 def test_approval_preview_redacts_url_comma_and_escaped_json_codes() -> None:
@@ -103,6 +103,12 @@ _LEAK_LINES = [
     "code=[redacted]#EXAMPLE",
     "code=[redacted],EXAMPLE",
     "token=***;EXAMPLE",
+    'Body: {"co\\u0064e":"EXAMPLE"}',  # literal backslash-u in the text
+    "/cb?co%" + "25" * 3 + "64e=EXAMPLE",  # four-layer percent-encoded key
+    "/cb?co\x00de=EXAMPLE",  # NUL inside the key
+    'Body: {"code":"x&EXAMPLE"}',
+    "code=[redacted]&EXAMPLE",
+    "code=***&EXAMPLE",
 ]
 
 
@@ -121,3 +127,42 @@ def test_redact_approval_fails_closed_on_any_credential_line(line) -> None:
 )
 def test_redact_approval_guard_leaves_non_credential_lines(line) -> None:
     assert redact_approval(line) == line
+
+
+@pytest.mark.parametrize("opener", ['"code":', "code=", "token:", '"refresh_token": "'])
+def test_redact_approval_guards_a_value_on_the_next_line(opener) -> None:
+    shown = redact_approval(f'Body: {{\n  {opener}\n  "EXAMPLE"\n}}\nafter')
+    assert "EXAMPLE" not in shown
+    assert shown.endswith("}\nafter") and "[redacted" in shown
+
+
+def test_redact_approval_masks_a_named_form_entry() -> None:
+    for entry in ({"name": "code_verifier", "value": "EXAMPLE"}, {"key": "code", "body": "EXAMPLE"},
+                  {"field": "refresh_token", "content": "EXAMPLE"}):
+        assert "EXAMPLE" not in str(redact_approval([entry])), entry
+    plain = {"name": "page", "value": "2"}
+    assert redact_approval(plain) == plain
+
+
+def test_redact_approval_guards_a_line_whose_decoding_never_settles() -> None:
+    deep = "x=%" + "25" * 12 + "41"
+    assert "[redacted" in redact_approval(deep)
+
+
+@pytest.mark.parametrize(
+    "preview",
+    [
+        'Body: {"co\\u0064e":"CANARY"}',
+        "GET /cb?co%" + "25" * 3 + "64e=CANARY",
+        "GET /cb?co\x00de=CANARY",
+        'Body: {\n  "code":\n  "#CANARY"\n}',
+        'Body: {"code":"x&CANARY"}',
+        [{"name": "code_verifier", "value": "CANARY"}],
+    ],
+)
+def test_approval_renderer_never_prints_the_canary(preview) -> None:
+    from coco import cards
+
+    frame = {"type": "approval_needed", "toolName": "api_call", "description": "d",
+             "payload": {"type": "api_call", "full_arguments_preview": preview}}
+    assert "CANARY" not in "\n".join(cards._approval_lines(frame))

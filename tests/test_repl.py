@@ -441,6 +441,7 @@ def test_chat_after_a_cancelled_first_turn_starts_a_new_conversation(fake_ws, fa
     assert len(fake_ws.conns) == 2  # A's socket is retired; B talks on a fresh one
     frames = fake_ws.conns[1]["frames"]
     assert next(f for f in frames if f["type"] == "chat" and f["message"] == "again").get("startNew")
+    assert next(f for f in frames if f["type"] == "session_ready").get("newChat")  # the handshake too
 
 
 def test_revoke_recorded_while_retiring_ends_the_prompt_without_input(cfg_home) -> None:
@@ -457,3 +458,26 @@ def test_revoke_recorded_while_retiring_ends_the_prompt_without_input(cfg_home) 
             return ended.status
 
     assert asyncio.run(go()) == Exit.AUTH
+
+
+def test_prompt_race_absorbs_a_revoke_the_pump_recorded_with_input_ready(cfg_home) -> None:
+    class Stub:
+        first_close = (4401, "CLI login revoked")  # recorded, but wait_ended has not fired yet
+
+        async def wait_ended(self) -> None:
+            await asyncio.sleep(3600)
+
+        async def close(self) -> None:
+            pass
+
+    repl = Repl("http://127.0.0.1:1", read_line=lambda _p: "/attach /etc/passwd")
+    repl._client = Stub()  # type: ignore[assignment]
+
+    async def go():
+        try:
+            await asyncio.wait_for(repl._prompt(), 3)
+        except repl_mod._PromptEnded as ended:
+            return ended.status
+        return "input returned"
+
+    assert asyncio.run(go()) == Exit.AUTH  # the typed line is never handed back for dispatch
