@@ -345,6 +345,10 @@ class Repl:
             self._handle_close(*first)
 
     async def _turn(self, text: str) -> int | None:
+        if self._owed is not None or self._owed_first:
+            # a cancelled turn's late complete would end this one on a reused socket; keep the conversation id
+            self._owed, self._owed_first, self._resume = None, False, None
+            await self._drop()
         frame = self._chat_frame(text)
         self._new_chat = bool(frame.get("startNew"))
         self._first_chat = self._new_chat
@@ -538,6 +542,8 @@ class Repl:
         except WsError as exc:
             err(str(exc))
             self._resume = None
+            if not self.conversation_id and self._first_chat:
+                self._started = False  # the next connection must start the conversation again
             await self._drop()  # frames still queued would answer the next chat
         self._absorb(self._client)  # a revoked close that landed with the answer ends the run
         return await self._revoked() if self._revoked_seen else None
