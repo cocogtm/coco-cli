@@ -42,3 +42,28 @@ def test_redact_approval_bare_code_keys_only() -> None:
     )
     assert got == {"code": "[redacted]", "auth_code": "[redacted]", "codeVerifier": "[redacted]",
                    "statusCode": 200, "exit_code": 1, "errorCode": "E", "country_code": "DE"}
+
+
+def test_redact_approval_text_form_code_keys() -> None:
+    cases = [
+        "code=SECRETX&grant_type=authorization_code",
+        'Body: {"code":"SECRETX"}',
+        "Body: {'code': 'SECRETX'}",
+        'x {"auth_code": "SECRETX", "authorization_code":"SECRETX"}',
+        "GET /cb?state=s&code=SECRETX",
+    ]
+    for text in cases:
+        shown = redact_approval(text)
+        assert "SECRETX" not in shown and "[redacted]" in shown, text
+    keep = 'statusCode=200 "statusCode": 200 exit_code=1 errorCode=E1 country_code=US grant_type=authorization_code'
+    assert redact_approval(keep) == keep
+
+
+def test_approval_preview_redacts_text_form_code() -> None:
+    from coco import cards
+
+    frame = {"type": "approval_needed", "toolName": "api_call", "description": "d",
+             "payload": {"type": "api_call",
+                         "full_arguments_preview": 'POST /token\nBody: {"code":"SECRETX"}\ncode=SECRETX&statusCode=200'}}
+    shown = "\n".join(cards._approval_lines(frame))
+    assert "SECRETX" not in shown and "statusCode=200" in shown
