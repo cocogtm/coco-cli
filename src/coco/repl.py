@@ -127,25 +127,28 @@ class Repl:
         elif self._reading:  # that stale reader still owns stdin; its next line is not chat either
             self._orphan_wait = asyncio.get_running_loop().create_future()
             err("(card closed; type a line to continue)")  # the dead card prompt is still on screen
-            line = await self._orphan_wait
+            line = await self._until_revoked(self._orphan_wait)
             if line is not _RETRY:
                 self._not_sent(line)
-        reader = asyncio.ensure_future(self._on_thread(lambda: self.read_line("> ")))
+        return await self._until_revoked(asyncio.ensure_future(self._on_thread(lambda: self.read_line("> "))))
+
+    async def _until_revoked(self, waiter: asyncio.Future):
+        """Await a prompt-side wait, but a revoked login ending the socket ends the run at once."""
         client = self._client
         if client is None:
-            return await reader
+            return await waiter
         ended = asyncio.ensure_future(client.wait_ended())
         try:
-            await asyncio.wait({reader, ended}, return_when=asyncio.FIRST_COMPLETED)
-            if not reader.done():  # the socket ended while the prompt waits: a revoked login ends the run now
+            await asyncio.wait({waiter, ended}, return_when=asyncio.FIRST_COMPLETED)
+            if not waiter.done():  # the socket ended while the prompt waits: a revoked login ends the run now
                 self._absorb(client)
                 if self._revoked_seen:
                     raise _PromptEnded(await self._revoked())
-            return await reader
+            return await waiter
         finally:
             ended.cancel()
-            if not reader.done():
-                reader.cancel()
+            if not waiter.done():
+                waiter.cancel()
 
     @staticmethod
     def _not_sent(line: object) -> None:

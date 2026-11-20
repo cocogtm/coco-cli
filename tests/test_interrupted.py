@@ -972,3 +972,32 @@ def test_frames_before_session_retain_only_bootstrap_cards(fake_ws, fake_api, cf
             await client.close()
 
     assert [f["type"] for f in asyncio.run(go())] == ["meta_review"]
+
+
+def test_revoke_while_the_card_closed_cue_waits_exits_auth_without_input(
+    fake_ws, fake_api, cfg_home, capsys
+) -> None:
+    save(fake_ws.url, {"refreshToken": "coco_cli_RT"})
+    repl = _repl(fake_ws, fake_api)
+
+    def read_line(_prompt):
+        raise AssertionError("no input may be needed once the login is revoked")
+
+    repl.read_line = read_line
+
+    async def go():
+        await repl._open()
+        repl._reading = True  # a stale card reader still owns stdin
+        loop = asyncio.get_running_loop()
+        loop.call_later(0.3, lambda: loop.run_in_executor(None, fake_ws.close_all, 4401, "CLI login revoked"))
+        try:
+            await asyncio.wait_for(repl._prompt(), 5)
+        except repl_mod._PromptEnded as ended:
+            return ended.status
+        finally:
+            await repl._drop()
+
+    assert asyncio.run(go()) == Exit.AUTH
+    assert repl._finish(Exit.AUTH) == Exit.AUTH
+    assert "coco login" in capsys.readouterr().err
+    assert load(fake_ws.url) is None
