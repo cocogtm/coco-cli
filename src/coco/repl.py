@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import signal
 import sys
 import threading
 import urllib.parse
@@ -35,6 +36,16 @@ _IDLE_REFRESH = 600  # seconds of JWT left below which an idle session refreshes
 _SEND_REFRESH = 300  # ... and below which a chat is not sent on the old socket
 _BACKOFF = (1, 2, 4)  # seconds before each retry after a 1011 `auth check unavailable`
 _SIGINT = 130
+
+
+class _PromptEnded(Exception):
+    """The login was revoked while the prompt waited; carries the exit status."""
+
+    def __init__(self, status: int) -> None:
+        super().__init__()
+        self.status = status
+
+
 _DRAIN = 2  # seconds to wait for a cancel to be answered
 
 # the server pushes these at connect, with no conversationId: never the answer to a chat
@@ -116,10 +127,26 @@ class Repl:
             self._not_sent(value)
         elif self._reading:  # that stale reader still owns stdin; its next line is not chat either
             self._orphan_wait = asyncio.get_running_loop().create_future()
+            err("(card closed; type a line to continue)")  # the dead card prompt is still on screen
             line = await self._orphan_wait
             if line is not _RETRY:
                 self._not_sent(line)
-        return await self._on_thread(lambda: self.read_line("> "))
+        reader = asyncio.ensure_future(self._on_thread(lambda: self.read_line("> ")))
+        client = self._client
+        if client is None:
+            return await reader
+        ended = asyncio.ensure_future(client.wait_ended())
+        try:
+            await asyncio.wait({reader, ended}, return_when=asyncio.FIRST_COMPLETED)
+            if not reader.done():  # the socket ended while the prompt waits: a revoked login ends the run now
+                self._absorb(client)
+                if self._revoked_seen:
+                    raise _PromptEnded(await self._revoked())
+            return await reader
+        finally:
+            ended.cancel()
+            if not reader.done():
+                reader.cancel()
 
     @staticmethod
     def _not_sent(line: object) -> None:
@@ -183,15 +210,36 @@ class Repl:
             pass
         finally:
             try:
-                code = self._finish(code)
-            except KeyboardInterrupt:  # the hint is printed before the first interruptible step
+                code = self._shielded_finish(code)
+            except KeyboardInterrupt:  # off the main thread nothing can be shielded
                 code = Exit.AUTH if self._revoked_seen else code
         return code
 
+    def _shielded_finish(self, code: int) -> int:
+        """Teardown ignores Ctrl-C: the hint, the credentials delete and herdr.release all run."""
+        try:
+            old = signal.signal(signal.SIGINT, signal.SIG_IGN)
+        except ValueError:  # not the main thread
+            return self._finish(code)
+        try:
+            return self._finish(code)
+        finally:
+            signal.signal(signal.SIGINT, old)
+
+    def _forget_owed(self, runner: asyncio.Runner) -> None:
+        """A cancelled turn's late frames cannot reach a conversation the user moved on to: new socket."""
+        if self._owed is not None or self._owed_first:
+            self._owed, self._owed_first, self._resume = None, False, None
+            runner.run(self._drop())
+
     def _finish(self, code: int) -> int:
-        client = self._client
-        self._absorb(client)
-        herdr.release()
+        try:
+            return self._finish_session(code)
+        finally:
+            herdr.release()  # last: a slow herdr must not delay the hint or the delete
+
+    def _finish_session(self, code: int) -> int:
+        self._absorb(self._client)
         if not self._revoked_seen:
             return code
         if not self._hinted:
@@ -223,6 +271,9 @@ class Repl:
                             code = status
                             break
                         line = runner.run(self._prompt())
+                    except _PromptEnded as ended:
+                        code = ended.status
+                        break
                     except (KeyboardInterrupt, EOFError):
                         out("")
                         break
@@ -231,6 +282,8 @@ class Repl:
                     text = line.strip()
                     if text == "/quit":
                         break
+                    if text == "/new" or text.startswith("/open "):
+                        self._forget_owed(runner)
                     if text == "/new":
                         self.conversation_id = None
                         self._owed = None
@@ -358,7 +411,7 @@ class Repl:
         """A close with no terminal frame: the server cancelled the turn, so never replay it.
 
         Report it, forget the session token and cursor, and reconnect on a fresh session;
-        the next chat continues the last saved conversation.
+        the next chat reconnects (and continues the last saved conversation).
         """
         err(_PARTLY_RAN if self._side_effect else _INTERRUPTED)
         if not self.conversation_id and self._first_chat:
@@ -368,11 +421,8 @@ class Repl:
             if status is not None:
                 return status
         self._resume = None
-        await self._drop()
-        try:
-            return await self._open()
-        except asyncio.CancelledError:
-            return _SIGINT  # Ctrl-C while reconnecting after a drop
+        await self._drop()  # the next chat's _open reconnects; a silent server never ends the REPL here
+        return None
 
     async def _refresh_if_low(self, floor: float) -> int | None:
         """Swap to a fresh JWT before the old one lapses: same refresh and resume as a 4401."""
@@ -430,6 +480,9 @@ class Repl:
                 await self._client.connect(resume=resume, new_chat=new_chat)
                 self._resume_sent = resume is not None
                 self._after_expiry = False
+                early, self._client.early = self._client.early, []
+                for frame in early:
+                    self._bootstrap_notice(frame)
                 return None
             except (LoginRevoked, TokenExpired, AuthUnavailable) as exc:
                 status = await self._on_auth_close(exc)
@@ -465,9 +518,9 @@ class Repl:
             # whole messages already received come first, before and after the cancel attempt
             if not await self._read_until_end(buffered_only=True):
                 try:
-                    if not client.closed:
-                        await client.send(cancel_frame())
-                    async with asyncio.timeout(_DRAIN):  # an unanswered cancel never blocks
+                    async with asyncio.timeout(_DRAIN):  # neither a stalled write nor a silent server blocks
+                        if not client.closed:
+                            await client.send(cancel_frame())
                         await self._read_until_end()
                 except (WsClosed, AuthRejected):
                     if not await self._read_until_end(buffered_only=True):
@@ -484,6 +537,8 @@ class Repl:
             return await self._mid_turn_close(exc)
         except WsError as exc:
             err(str(exc))
+            self._resume = None
+            await self._drop()  # frames still queued would answer the next chat
         self._absorb(self._client)  # a revoked close that landed with the answer ends the run
         return await self._revoked() if self._revoked_seen else None
 
@@ -608,8 +663,7 @@ class Repl:
                 self._owed_first = self.conversation_id is None
                 out("cancelled")
                 return True
-            if isinstance(kind, str) and kind in _BOOTSTRAP_CARDS and not frame.get("conversationId"):
-                out(f"{kind}: review in the web app: {self._card_url(frame)}")  # not this turn's
+            if self._bootstrap_notice(frame):  # not this turn's
                 continue
             if isinstance(kind, str) and kind in cards.HANDLERS:
                 await self._card(kind, frame)
@@ -622,6 +676,13 @@ class Repl:
                 notice(kind)
             else:
                 self._link(kind, frame)
+
+    def _bootstrap_notice(self, frame: dict) -> bool:
+        kind = frame.get("type")
+        if not (isinstance(kind, str) and kind in _BOOTSTRAP_CARDS and not frame.get("conversationId")):
+            return False
+        out(f"{kind}: review in the web app: {self._card_url(frame)}")
+        return True
 
     def _ask(self, state: cards.Turn, prompt: str, gone: list | None = None) -> str:
         # ponytail: a reader thread already blocked in input() after Ctrl-C can still swallow one
@@ -665,8 +726,7 @@ class Repl:
             replies = await self._on_thread(lambda: cards.HANDLERS[kind](frame, ask, state))
         except cards.Abort:
             self._cancelling = True
-            await self._client.send(cancel_frame())
-            return
+            raise asyncio.CancelledError from None  # _turn -> _on_cancel: one bounded cancel and drain
         finally:
             gone.append(True)
         if replies is None:

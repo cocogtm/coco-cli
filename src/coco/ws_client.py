@@ -171,6 +171,7 @@ class WsClient:
         self._inbox: asyncio.Queue = asyncio.Queue()  # whole messages, or the end; the reader never blocks
         self._first_close: tuple[int | None, str] | None = None
         self._pump_task: asyncio.Task | None = None
+        self.early: list[dict] = []  # frames that arrived before `session` (bootstrap cards)
 
     @property
     def closed(self) -> bool:
@@ -220,6 +221,7 @@ class WsClient:
                     frame = await self.recv()
                     if frame.get("type") == "session":
                         return
+                    self.early.append(frame)
         except (AuthRejected, TokenExpired, AuthUnavailable):
             await self.close()
             raise
@@ -274,6 +276,12 @@ class WsClient:
         self._apply(frame)
         return frame
 
+    async def wait_ended(self) -> None:
+        """Return once the socket's reader has ended (closed or failed); never raises."""
+        pump = self._pump_task
+        if pump is not None:
+            await asyncio.wait({pump})
+
     def buffered(self) -> bool:
         """True while a whole message (or the close) is waiting: `recv` then never blocks."""
         return not self._inbox.empty()
@@ -281,6 +289,8 @@ class WsClient:
     async def close(self) -> None:
         ws = self._ws
         self._ws = None
+        if ws is not None:
+            self._record_close(ws)  # a Ctrl-C at the await below must not lose a close already received
         pump, self._pump_task = self._pump_task, None
         if pump is not None:
             pump.cancel()

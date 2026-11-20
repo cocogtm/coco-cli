@@ -7,7 +7,6 @@ import json
 import os
 import signal
 import threading
-import time
 
 import pytest
 from test_interrupted import _drop_after, _sigint_in, _until
@@ -103,8 +102,19 @@ def test_revoked_beside_a_protocol_error(fake_ws, fake_api, cfg_home, capsys) ->
 
 
 @pytest.mark.parametrize("last", ["again", "/quit", EOFError])
-def test_revoked_while_idle_at_the_prompt(fake_ws, fake_api, cfg_home, capsys, last) -> None:
-    prompting = threading.Event()
+def test_revoked_while_idle_at_the_prompt(
+    fake_ws, fake_api, cfg_home, capsys, monkeypatch, last
+) -> None:
+    prompting, hinted = threading.Event(), threading.Event()
+    seen: dict = {}
+    real_err = repl_mod.err
+
+    def err_then_signal(text, **kwargs):
+        real_err(text, **kwargs)
+        if "coco login" in text:
+            hinted.set()
+
+    monkeypatch.setattr(repl_mod, "err", err_then_signal)
 
     async def on_chat(ws, _frame: dict) -> None:
         await ws.send(json.dumps(_COMPLETE))
@@ -120,15 +130,15 @@ def test_revoked_while_idle_at_the_prompt(fake_ws, fake_api, cfg_home, capsys, l
             return first_line(prompt)
         except StopIteration:
             prompting.set()
-            deadline = time.monotonic() + 3
-            while time.monotonic() < deadline and not repl._client.closed:
-                time.sleep(0.01)
+            seen["hint_before_return"] = hinted.wait(3)  # noticed while prompting, not at exit
             if last is EOFError:
                 raise EOFError from None
             return last
 
     repl.read_line = read_line
     _assert_revoked_exit(repl, fake_ws.url, capsys)
+    repl._prompt_thread.join(5)
+    assert seen["hint_before_return"]
     assert [f["type"] for c in fake_ws.conns for f in c["frames"]].count("chat") == 1  # never re-sent
 
 

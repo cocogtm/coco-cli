@@ -61,9 +61,7 @@ def test_close_after_card_answer_hints_reconnects_fresh_never_resends(
     save(fake_ws.url, {"refreshToken": "coco_cli_RT"})
     assert _run(fake_ws, fake_api, ["hello", "y", "/quit"]) == Exit.OK
     assert len(_answers(fake_ws)) == 1  # the answer is never resent
-    assert len(fake_ws.conns) == 2
-    assert fake_ws.conns[1]["frames"][0]["type"] == "session_ready"  # fresh, no resume
-    assert not any(f.get("type") == "resume" for f in fake_ws.conns[1]["frames"])
+    assert len(fake_ws.conns) == 1  # no reconnect at the prompt, so never a resume
     assert "request interrupted" in capsys.readouterr().err
 
 
@@ -156,6 +154,8 @@ def test_line_typed_at_a_cancelled_card_prompt_is_never_sent_as_chat(
     assert sent == "chat line"  # the card answer is not chat; the next line typed at `> ` is
     assert calls[1:] == ["> "]  # the stale card reader, then exactly one real `> ` prompt
     assert '"n" was not sent' in shown  # the user is told, not silently dropped
+    if not before_prompt:  # the dead card prompt is still on screen: say what happened
+        assert "card closed; type a line to continue" in shown
 
 
 def test_ctrl_c_during_the_herdr_report_never_shows_the_card_prompt(cfg_home) -> None:
