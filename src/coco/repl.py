@@ -66,6 +66,13 @@ def _rejected_resume(message: str) -> bool:
     )
 
 
+class _Stop(Exception):
+    """The run ends with this exit status (a close seen while idle at the prompt)."""
+
+    def __init__(self, code: int) -> None:
+        self.code = code
+
+
 _RETRY = object()  # a stale card reader released stdin without reading: the prompt reads itself
 
 
@@ -119,7 +126,7 @@ class Repl:
             line = await self._orphan_wait
             if line is not _RETRY:
                 self._not_sent(line)
-        return await self._on_thread(lambda: self.read_line("> "))
+        return await self._on_thread(lambda: self.read_line("> "), idle=True)
 
     @staticmethod
     def _not_sent(line: object) -> None:
@@ -144,8 +151,13 @@ class Repl:
         except RuntimeError:  # the loop is gone: nobody is waiting
             pass
 
-    async def _on_thread(self, fn):
-        """Run a blocking call on the daemon thread prompt_blocked() watches (card answers use it too)."""
+    async def _on_thread(self, fn, idle: bool = False):
+        """Run a blocking call on the daemon thread prompt_blocked() watches (card answers use it too).
+
+        The wait also watches the socket: a v1.2 auth close reaches the one `_handle_close` while the
+        prompt is still blocked. At `> ` (idle) it reconnects or ends the run; at a card prompt only a
+        revoke ends it (the caller's `LoginRevoked` path), so no answer is sent after it.
+        """
         loop = self._loop = asyncio.get_running_loop()
         fut: asyncio.Future = loop.create_future()
 
@@ -167,7 +179,31 @@ class Repl:
 
         self._prompt_thread = threading.Thread(target=work, daemon=True)
         self._prompt_thread.start()
-        return await fut
+        try:
+            while not fut.done() and self._client is not None:
+                client = self._client
+                gone = loop.create_task(client.gone.wait())
+                try:
+                    await asyncio.wait({fut, gone}, return_when=asyncio.FIRST_COMPLETED)
+                finally:
+                    gone.cancel()
+                if fut.done():
+                    break
+                self._absorb(client)
+                found = client.close_error()
+                if found is None:  # a plain drop: the next turn reconnects, as before
+                    break
+                if not idle:
+                    if isinstance(found, LoginRevoked):
+                        raise found
+                    break
+                status = await self._open()  # revoke -> exit, expired/unavailable -> reconnect + resume
+                if status is not None:
+                    raise _Stop(status)
+            return await fut
+        finally:
+            if not fut.done():
+                fut.cancel()  # the thread may still hold stdin; its late line goes nowhere
 
     def prompt_blocked(self) -> bool:
         """True while a prompt thread still sits in read_line (after Ctrl-C at the prompt)."""
@@ -223,6 +259,9 @@ class Repl:
                             code = status
                             break
                         line = runner.run(self._prompt())
+                    except _Stop as stop:
+                        code = stop.code
+                        break
                     except (KeyboardInterrupt, EOFError):
                         out("")
                         break
