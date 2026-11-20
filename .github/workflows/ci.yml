@@ -5,7 +5,11 @@ on:
     branches: [main]
 jobs:
   test:
-    runs-on: ubuntu-latest
+    # COC-2236 / SWM-202: runs where the COCO_CI_RUNS_ON variable points (a JSON
+    # label list, e.g. ["self-hosted","coco-ci"], the same switch as cocogtm/coco
+    # ci.yml); unset, it falls back to GitHub-hosted. Unset it to roll back.
+    runs-on: ${{ fromJSON(vars.COCO_CI_RUNS_ON || '"ubuntu-latest"') }}
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
