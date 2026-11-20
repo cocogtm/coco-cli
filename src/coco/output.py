@@ -27,7 +27,7 @@ _CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
 _KEY = re.compile(r"(?i)(?:api[_-]?key|authorization|bearer|cookie|password|secret|session|token|verifier)")
 _VALUE = re.compile(
     r"(?i)\b(api[_-]?key|access[_-]?token|refresh[_-]?token|password|secret|session[_-]?token"
-    r"|token)\b\s*[:=]\s*[\"']?[^\"',\s}]+"
+    r"|token)\b[\"']?\s*[:=]\s*[\"']?[^\"',\s}]+"
 )
 _HEADER = re.compile(
     r"(?i)\b((?:proxy-)?authorization|cookie|set-cookie"
@@ -36,6 +36,7 @@ _HEADER = re.compile(
 _SECRET_ASSIGN = re.compile(
     r"(?i)\b(code[_-]?verifier|refresh[_-]?token)\b[\"']?(\s*[:=]\s*)[\"']?[^\"',;\s}]+"
 )
+_URL_CODE = re.compile(r"(?i)([?&]code)=[^&\s\"']+")
 _COOKIE = re.compile(
     r"(?i)\b(cookie|session(?:id|[_-]?token)?|sid|csrf(?:[_-]?token)?|xsrf(?:[_-]?token)?)\b"
     r"\s*=\s*[\"']?[^'\";,\s}]+"
@@ -66,6 +67,7 @@ def redact_approval(value):
         text = _VALUE.sub(lambda m: f"{m.group(1)}=[redacted]", text)
         text = _SECRET_ASSIGN.sub(lambda m: f"{m.group(1)}=[redacted]", text)
         text = _CLI_TOKEN.sub("[redacted]", text)
+        text = _URL_CODE.sub(lambda m: f"{m.group(1)}=[redacted]", text)
         return _COOKIE.sub(lambda m: f"{m.group(1)}=[redacted]", text)
     return value
 

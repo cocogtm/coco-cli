@@ -28,3 +28,8 @@ def test_redact_approval_quoted_secret_keys_in_prose() -> None:
     shown = redact_approval(text)
     for leak in ("v-123", "v-456", "r-789"):
         assert leak not in shown
+
+
+def test_redact_approval_quoted_keys_and_url_code_in_prose() -> None:
+    got = redact_approval('Body: {"password":"hunter2"} then /cb?code=abc123&state=s')
+    assert "hunter2" not in got and "abc123" not in got and "state=s" in got

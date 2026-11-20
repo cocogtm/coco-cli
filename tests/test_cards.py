@@ -288,11 +288,14 @@ def test_each_clarify_question_is_shown_right_before_its_answer(capsys) -> None:
         for t, d in (("B", "Billing contact?"), ("T", "Technical contact?"))
     }
     seen: list[str] = []
+    answers = iter(["bill@x.io", "tech@x.io"])
 
     def ask(_prompt: str) -> str:
         seen.append(capsys.readouterr().out)
-        return "/skip"
+        return next(answers)
 
-    cards.approval_batch_ready({"taskIds": ["B", "T"]}, ask, st)
+    replies = cards.approval_batch_ready({"taskIds": ["B", "T"]}, ask, st)
+    got = {r["taskId"]: r.get("responseText") for r in replies}
+    assert got == {"B": "bill@x.io", "T": "tech@x.io"}
     assert "Billing" in seen[0] and "Technical" not in seen[0]
     assert "Technical" in seen[1] and "Billing" not in seen[1]
