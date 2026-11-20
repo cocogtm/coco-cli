@@ -43,6 +43,8 @@ class _Handler(BaseHTTPRequestHandler):
         api.requests.append(item)
         handler = api.handlers.get(self.path)
         if handler is None:
+            handler = api.handlers.get(self.path.split("?")[0])
+        if handler is None:
             handler = api.handlers.get(_revoke_key(self.path) or "")
         extra: dict = {}
         if handler is None:
