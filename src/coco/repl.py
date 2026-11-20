@@ -33,6 +33,8 @@ _REVOKED = "Your CLI login was revoked. Run `coco login`."
 _UNAVAILABLE = "login check unavailable; try again shortly"
 _IDLE_REFRESH = 600  # seconds of JWT left below which an idle session refreshes
 _SEND_REFRESH = 300  # ... and below which a chat is not sent on the old socket
+# ponytail: judgement number; a connection that lived this long and then hit an expiry earns a refresh
+_HEALTHY_CONNECTION = 30.0  # seconds
 _BACKOFF = (1, 2, 4)  # seconds before each retry after a 1011 `auth check unavailable`
 _SIGINT = 130
 _DRAIN = 2  # seconds to wait for a cancel to be answered
@@ -96,6 +98,7 @@ class Repl:
         self._streamed = False
         self._side_effect = False
         self._expiries = 0
+        self._connected_at: float | None = None
         self._unavailable = 0
         self._after_expiry = False
         self._revoked_seen = False  # sticky across client replacement
@@ -467,6 +470,7 @@ class Repl:
         while True:
             try:
                 await self._client.connect(resume=resume, new_chat=new_chat)
+                self._connected_at = asyncio.get_running_loop().time()
                 self._resume_sent = resume is not None
                 self._after_expiry = False
                 return None
@@ -534,6 +538,9 @@ class Repl:
         if self._revoked_seen:
             return await self._revoked()
         if isinstance(exc, TokenExpired):
+            born, self._connected_at = self._connected_at, None
+            if born is not None and asyncio.get_running_loop().time() - born >= _HEALTHY_CONNECTION:
+                self._expiries = 0  # it expired after a healthy life, not on the fresh token
             self._expiries += 1
             if self._expiries >= 2:  # one refresh per close; keep the refresh token
                 await self._drop()

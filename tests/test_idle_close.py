@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import threading
 import time
 
 from test_interrupted import _until
 
+from coco import repl as repl_mod
 from coco.authapi import AccessToken
 from coco.config import Exit
 from coco.creds import load, save
@@ -144,3 +146,60 @@ def test_token_expired_while_idle_reconnects_and_the_next_line_goes_on_the_new_s
         "typed ahead"
     ]
     assert load(fake_ws.url) is not None
+
+
+def _expire_idle_twice(fake_ws, box: list[_Session], *, second_after: float) -> None:
+    async def on_chat(ws, _frame: dict) -> None:
+        await ws.send(json.dumps(_COMPLETE))
+        if len(_frames(fake_ws, "chat")) == 1:
+            await _until(box[0].prompting.is_set)
+            await ws.close(4401, "Token expired")
+
+    async def on_resume(ws, _frame: dict) -> None:
+        if len(fake_ws.conns) == 2:  # the refreshed connection, expiring again
+            await asyncio.sleep(second_after)
+            await ws.close(4401, "Token expired")
+
+    fake_ws.on_chat = on_chat
+    fake_ws.on_resume = on_resume
+
+
+def test_a_later_token_expired_while_idle_refreshes_again(
+    fake_ws, fake_api, cfg_home, monkeypatch
+) -> None:
+    """Idling across two access-token lifetimes must not quit: the healthy connection earns a refresh."""
+    monkeypatch.setattr(repl_mod, "_HEALTHY_CONNECTION", 0.2)
+    box: list[_Session] = []
+    _expire_idle_twice(fake_ws, box, second_after=0.5)
+    box.append(_Session(fake_ws, fake_api, blocked_prefix="> ", lines_after=["/quit"]))
+    box[0].start()
+    try:
+        deadline = time.monotonic() + 10
+        while len(fake_ws.conns) < 3 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert len(fake_ws.conns) == 3
+        assert box[0].thread.is_alive()  # still prompting, not exited AUTH
+        box[0].release.set()
+        box[0].thread.join(10)
+    finally:
+        box[0].finish()
+    assert box[0].code == [Exit.OK]
+    assert [f["message"] for f in fake_ws.conns[2]["frames"] if f.get("type") == "chat"] == [
+        "typed ahead"
+    ]
+
+
+def test_an_immediate_repeat_token_expired_while_idle_still_exits_auth(
+    fake_ws, fake_api, cfg_home
+) -> None:
+    """A server that rejects the fresh token at once is not a refresh loop."""
+    box: list[_Session] = []
+    _expire_idle_twice(fake_ws, box, second_after=0.0)
+    box.append(_Session(fake_ws, fake_api, blocked_prefix="> ", lines_after=["/quit"]))
+    box[0].start()
+    try:
+        box[0].thread.join(10)
+    finally:
+        box[0].finish()
+    assert box[0].code == [Exit.AUTH]
+    assert len(fake_ws.conns) == 2
