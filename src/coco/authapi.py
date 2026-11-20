@@ -8,9 +8,12 @@ import json
 import math
 import re
 import time
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
+
+from coco.output import redact_text
 
 
 class AuthError(Exception):
@@ -38,22 +41,80 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 _OPENER = urllib.request.build_opener(_NoRedirect)
 
+_MASK_WINDOW = 2000
 _CODE = re.compile(r"[a-z][a-z0-9_]{0,63}")
+_ACCESS_TOKEN = re.compile(r"[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*")
 
 
-def _error_code(err: urllib.error.HTTPError) -> str | None:
-    """Error code from `{"detail": "<code>"}`; the old `code`/`error` keys are still read."""
+def is_access_token(token: object) -> bool:
+    """JWT shape check shared by REST bearer and WebSocket subprotocol use."""
+    return isinstance(token, str) and _ACCESS_TOKEN.fullmatch(token) is not None
+
+
+def _visible_message(message: str | None) -> str:
+    if not isinstance(message, str):
+        return ""
+    stripped = "".join(ch for ch in message if unicodedata.category(ch) != "Cc")
+    if len(stripped) > _MASK_WINDOW:
+        return ""  # oversized server text is never shown; masking it is unbounded and lossy
+    return redact_text(stripped)[:200]
+
+
+def _has_text(message: str | None) -> bool:
+    return isinstance(message, str) and any(
+        unicodedata.category(ch) != "Cc" and not ch.isspace() for ch in message
+    )
+
+
+def _error_detail(err: urllib.error.HTTPError) -> tuple[str | None, str | None]:
+    """One body read. `detail` is a code string, a message string, or {code, message}."""
     try:
-        body = json.loads(err.read())
-    except (ValueError, OSError):
-        return None
+        raw = err.read()
+    except TimeoutError:
+        raise ApiTimeout("request timed out") from None
+    except (OSError, http.client.HTTPException):
+        return None, None
+    finally:
+        err.close()
+    try:
+        body = json.loads(raw) if raw else None
+    except (ValueError, TypeError):
+        return None, None
     if not isinstance(body, dict):
-        return None
-    for key in ("detail", "code", "error"):
-        value = body.get(key)
-        if isinstance(value, str) and _CODE.fullmatch(value):
-            return value
-    return None
+        return None, None
+    code: str | None = None
+    message: str | None = None
+    detail = body.get("detail")
+    if isinstance(detail, str):
+        if _CODE.fullmatch(detail):
+            code = detail
+        else:
+            message = detail
+    elif isinstance(detail, dict):
+        raw_code = detail.get("code")
+        raw_message = detail.get("message")
+        if isinstance(raw_code, str) and _CODE.fullmatch(raw_code):
+            code = raw_code
+        if isinstance(raw_message, str):
+            message = raw_message
+    if code is None:
+        for key in ("code", "error"):
+            value = body.get(key)
+            if isinstance(value, str) and _CODE.fullmatch(value):
+                code = value
+                break
+    return code, message
+
+
+def _http_error_text(status: int, code: str | None, message: str | None) -> str:
+    public = _visible_message(message)
+    if code and public:
+        return f"HTTP {status} {code}: {public}"
+    if public:
+        return f"HTTP {status}: {public}"
+    if code:
+        return f"HTTP {status} {code}"
+    return f"HTTP {status}"
 
 
 def _join(app: str, path: str) -> str:
@@ -66,42 +127,84 @@ def _post_json(
     bearer: str | None = None,
     *,
     method: str = "POST",
-) -> dict:
+    allow_list: bool = False,
+    timeout: float = 10,
+    resource: bool = False,
+) -> dict | list:
+    """`resource` requests may surface the server's message; credential calls never do."""
     headers = {"Accept": "application/json"}
     data = None
     if body is not None:
         data = json.dumps(body).encode("utf-8")
         headers["Content-Type"] = "application/json"
     if bearer:
+        if not is_access_token(bearer):
+            raise AuthError(0)
         headers["Authorization"] = f"Bearer {bearer}"
     request = urllib.request.Request(url, data=data, headers=headers, method=method)
     try:
-        with _OPENER.open(request, timeout=10) as response:
+        with _OPENER.open(request, timeout=timeout) as response:
             raw = response.read()
     except urllib.error.HTTPError as err:
         if 300 <= err.code < 400:
             err.close()
             raise ApiError("unexpected redirect") from None
-        code = _error_code(err)
-        err.close()
+        code, message = _error_detail(err)
+        usable = bool(code) or _has_text(message)
+        if not resource:
+            message = None
+            if code not in ("invalid_grant", "not_found"):
+                code = None  # auth endpoints echo no server text, not even code-shaped detail
         if code == "invalid_grant" and err.code in (400, 401):
             raise InvalidGrant(err.code) from None
-        if err.code in (401, 403):
+        # 403 with a server code/message is an API failure (exit 1), not a dead login.
+        # invalid_grant stays an auth failure on every status that carries it.
+        auth_403 = err.code == 403 and (code == "invalid_grant" or not usable)
+        if err.code == 401 or auth_403:
             raise AuthError(err.code) from None
-        raise ApiError(f"HTTP {err.code}" + (f" {code}" if code else "")) from None
+        raise ApiError(_http_error_text(err.code, code, message)) from None
     except TimeoutError:
         raise ApiTimeout("request timed out") from None
+    except urllib.error.URLError as exc:
+        if isinstance(exc.reason, TimeoutError):
+            raise ApiTimeout("request timed out") from None
+        raise ApiError("request failed") from None
     except (OSError, http.client.HTTPException):
         raise ApiError("request failed") from None
     if not raw.strip():
         return {}
+    parsed = _parse_body(raw)
+    if isinstance(parsed, dict):
+        return parsed
+    if allow_list and isinstance(parsed, list):
+        return parsed
+    raise ApiError("invalid response")
+
+
+def _parse_body(raw: bytes):
     try:
-        parsed = json.loads(raw)
-    except json.JSONDecodeError:
+        return json.loads(raw)
+    except ValueError:
         raise ApiError("invalid response") from None
-    if not isinstance(parsed, dict):
-        raise ApiError("invalid response")
-    return parsed
+
+
+def _with_query(url: str, query: dict | None) -> str:
+    if not query:
+        return url
+    pairs: list[tuple[str, object]] = []
+    for key, value in query.items():
+        if value is None:
+            continue
+        if isinstance(value, list):
+            kept = [item for item in value if item is not None]
+            if not kept:
+                continue
+            pairs.append((key, kept))
+            continue
+        pairs.append((key, value))
+    if not pairs:
+        return url
+    return url + "?" + urllib.parse.urlencode(pairs, doseq=True)
 
 
 def exchange(app: str, code: str, verifier: str) -> dict:
@@ -187,3 +290,28 @@ class AccessToken:
         if self._token is None:
             raise ApiError("invalid response")
         return self._token
+
+    def request(
+        self,
+        method: str,
+        path: str,
+        body: dict | None = None,
+        *,
+        query: dict | None = None,
+        timeout: float = 10,
+    ) -> dict | list:
+        url = _with_query(_join(self.app, path), query)
+        bearer = self.get()
+        try:
+            return _post_json(
+                url, body, bearer, method=method, allow_list=True, timeout=timeout,
+                resource=True,
+            )
+        except AuthError as err:
+            if err.status != 401 or isinstance(err, InvalidGrant):
+                raise
+            self._pull()
+            return _post_json(
+                url, body, self._token, method=method, allow_list=True, timeout=timeout,
+                resource=True,
+            )

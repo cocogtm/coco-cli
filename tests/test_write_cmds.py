@@ -1,0 +1,269 @@
+"""Write commands: confirmation, pause/resume/run, create/execute, delete."""
+
+import json
+from urllib.parse import quote
+
+from coco.__main__ import main
+from coco.creds import save
+
+REFRESH = "coco_cli_refreshsecret"
+ACCESS = "jwt2"
+
+
+def _sign_in(app: str) -> None:
+    save(
+        app,
+        {
+            "refreshToken": REFRESH,
+            "loginId": "L1",
+            "name": "ada",
+            "createdAt": "2026-01-01T00:00:00Z",
+        },
+    )
+
+
+def _hits(fake_api, path: str) -> list[dict]:
+    return [row for row in fake_api.requests if row["path"].split("?")[0] == path]
+
+
+def _forbid_input(_prompt: str = "") -> str:
+    raise AssertionError("input called")
+
+
+def test_decline_sends_nothing_and_accept_posts_pause(
+    fake_api, cfg_home, capsys, monkeypatch
+) -> None:
+    app = fake_api.url
+    _sign_in(app)
+    answers = iter(["n", "n", "n", "n", "y"])
+    seen: list[str] = []
+
+    def answer(prompt: str = "") -> str:
+        return next(answers)
+
+    monkeypatch.setattr("builtins.input", answer)
+    fake_api.handlers["/api/strategies/S1/pause"] = lambda _req: (200, {"ok": True})
+
+    declined = [
+        (["strategies", "pause", "S1", "--app", app], "/api/strategies/S1/pause"),
+        (["tasks", "create", "Title", "--app", app], "/api/tasks"),
+        (["tasks", "execute", "REF", "--app", app], "/api/tasks/by-ref/REF/execute"),
+        (["chats", "delete", "C1", "--app", app], "/api/conversations/C1"),
+    ]
+    for argv, path in declined:
+        code = main(argv)
+        captured = capsys.readouterr()
+        assert code == 0
+        assert "cancelled" in captured.err
+        assert _hits(fake_api, path) == []
+        seen.append(captured.err)
+
+    for text, prompt in zip(
+        seen,
+        ["pause strategy S1", "create task 'Title'", "run task REF", "delete chat C1"],
+    ):
+        assert f"{prompt}? [y/N]" in text
+
+    code = main(["strategies", "pause", "S1", "--reason", "r", "--note", "n", "--app", app])
+    captured = capsys.readouterr()
+    hits = _hits(fake_api, "/api/strategies/S1/pause")
+
+    assert code == 0
+    assert len(hits) == 1
+    assert hits[0]["method"] == "POST"
+    assert hits[0]["body"] == {"reason": "r", "note": "n"}
+    assert "paused" in captured.out
+    assert "pause strategy S1? [y/N]" in captured.err
+    assert cfg_home.is_dir()
+
+
+def test_yes_skips_prompt_for_run_execute_and_delete(
+    fake_api, cfg_home, capsys, monkeypatch
+) -> None:
+    app = fake_api.url
+    _sign_in(app)
+    monkeypatch.setattr("builtins.input", _forbid_input)
+    fake_api.handlers["/api/strategies/S1/run-now"] = lambda _req: (200, {"ok": True})
+    fake_api.handlers["/api/tasks/by-ref/REF/execute"] = lambda _req: (
+        200,
+        {"runId": "RUN1", "status": "queued"},
+    )
+    fake_api.handlers["/api/conversations/C1"] = lambda _req: (200, {"deleted": True})
+
+    run_code = main(["strategies", "run", "S1", "--yes", "--app", app])
+    run_out = capsys.readouterr()
+    exec_code = main(["tasks", "execute", "REF", "--yes", "--app", app])
+    exec_out = capsys.readouterr()
+    del_code = main(["chats", "delete", "C1", "--yes", "--app", app])
+    del_out = capsys.readouterr()
+
+    run_hits = _hits(fake_api, "/api/strategies/S1/run-now")
+    exec_hits = _hits(fake_api, "/api/tasks/by-ref/REF/execute")
+    del_hits = _hits(fake_api, "/api/conversations/C1")
+
+    assert run_code == 0
+    assert len(run_hits) == 1
+    assert run_hits[0]["method"] == "POST"
+    assert run_hits[0]["path"] == "/api/strategies/S1/run-now"
+    assert run_hits[0]["body"] == {}
+    assert "--yes" in run_out.err
+
+    assert exec_code == 0
+    assert len(exec_hits) == 1
+    assert exec_hits[0]["method"] == "POST"
+    assert exec_hits[0]["path"] == "/api/tasks/by-ref/REF/execute"
+    assert exec_hits[0]["body"] == {}
+    assert "--yes" in exec_out.err
+
+    assert del_code == 0
+    assert len(del_hits) == 1
+    assert del_hits[0]["method"] == "DELETE"
+    assert del_hits[0]["path"] == "/api/conversations/C1"
+    assert del_hits[0]["body"] is None
+    assert "--yes" in del_out.err
+    assert cfg_home.is_dir()
+
+
+def test_create_yes_json_body_and_stderr_notice(
+    fake_api, cfg_home, capsys, monkeypatch
+) -> None:
+    app = fake_api.url
+    _sign_in(app)
+    monkeypatch.setattr("builtins.input", _forbid_input)
+    payload = {"task": {"ref": "T1", "title": "Ship"}}
+    fake_api.handlers["/api/tasks"] = lambda _req: (200, payload)
+
+    code = main(
+        [
+            "tasks",
+            "create",
+            "Ship",
+            "--yes",
+            "--description",
+            "d",
+            "--urgency",
+            "high",
+            "--json",
+            "--app",
+            app,
+        ]
+    )
+    captured = capsys.readouterr()
+    hits = _hits(fake_api, "/api/tasks")
+    rendered = json.dumps(payload, sort_keys=True, indent=2)
+
+    assert code == 0
+    assert len(hits) == 1
+    assert hits[0]["method"] == "POST"
+    assert hits[0]["body"] == {"title": "Ship", "description": "d", "urgency": "high"}
+    assert json.loads(captured.out) == payload
+    assert captured.out == rendered + "\n"
+    assert "--yes" not in captured.out
+    assert "--yes: skipping confirmation" in captured.err
+    assert cfg_home.is_dir()
+
+
+def test_write_retries_once_after_401(fake_api, cfg_home, capsys, monkeypatch) -> None:
+    app = fake_api.url
+    _sign_in(app)
+    monkeypatch.setattr("builtins.input", _forbid_input)
+    statuses: list[int] = []
+
+    def flaky(_req: dict) -> tuple[int, dict]:
+        if not statuses:
+            statuses.append(401)
+            return 401, {"error": "expired"}
+        statuses.append(200)
+        return 200, {"ok": True}
+
+    path = "/api/strategies/S1/pause"
+    fake_api.handlers[path] = flaky
+    code = main(["strategies", "pause", "S1", "--yes", "--app", app])
+    captured = capsys.readouterr()
+    paths = [row["path"] for row in fake_api.requests]
+    pause_at = [index for index, item in enumerate(paths) if item == path]
+    refresh_at = [index for index, item in enumerate(paths) if item == "/api/auth/cli/refresh"]
+
+    assert code == 0
+    assert statuses == [401, 200]
+    assert len(_hits(fake_api, path)) == 2
+    assert refresh_at[0] < pause_at[0] < refresh_at[1] < pause_at[1]
+    assert paths.count("/api/auth/cli/refresh") == 2
+    assert "paused" in captured.out
+    assert cfg_home.is_dir()
+
+
+def test_conflict_and_forbidden_exit_1(fake_api, cfg_home, capsys, monkeypatch) -> None:
+    app = fake_api.url
+    _sign_in(app)
+    monkeypatch.setattr("builtins.input", _forbid_input)
+    path = "/api/tasks/by-ref/REF/execute"
+    fake_api.handlers[path] = lambda _req: (
+        409,
+        {"detail": {"code": "task_not_enqueuable", "message": "Task is not runnable"}},
+    )
+
+    conflict = main(["tasks", "execute", "REF", "--yes", "--app", app])
+    conflict_out = capsys.readouterr()
+
+    fake_api.handlers[path] = lambda _req: (
+        403,
+        {"detail": {"code": "entitlement_denied", "message": "Plan limit reached"}},
+    )
+    forbidden = main(["tasks", "execute", "REF", "--yes", "--app", app])
+    forbidden_out = capsys.readouterr()
+
+    assert conflict == 1
+    assert "Task is not runnable" in conflict_out.err
+    assert forbidden == 1
+    assert forbidden != 2
+    assert "Plan limit reached" in forbidden_out.err
+    assert cfg_home.is_dir()
+
+
+def test_eof_requires_yes_and_sends_nothing(
+    fake_api, cfg_home, capsys, monkeypatch
+) -> None:
+    app = fake_api.url
+    _sign_in(app)
+
+    def boom(_prompt: str = "") -> str:
+        raise EOFError
+
+    monkeypatch.setattr("builtins.input", boom)
+    code = main(["chats", "delete", "C1", "--app", app])
+    captured = capsys.readouterr()
+
+    assert code == 1
+    assert "confirmation required" in captured.err
+    assert _hits(fake_api, "/api/conversations/C1") == []
+    assert cfg_home.is_dir()
+
+
+def test_resume_encodes_id_and_posts_note(fake_api, cfg_home, capsys, monkeypatch) -> None:
+    app = fake_api.url
+    _sign_in(app)
+
+    def answer(prompt: str = "") -> str:
+        return "Yes"
+
+    monkeypatch.setattr("builtins.input", answer)
+    ident = "a/b"
+    encoded = quote(ident, safe="")
+    path = f"/api/strategies/{encoded}/resume"
+    fake_api.handlers[path] = lambda _req: (200, {})
+
+    code = main(["strategies", "resume", ident, "--note", "back", "--app", app])
+    captured = capsys.readouterr()
+    hits = _hits(fake_api, path)
+
+    assert encoded == "a%2Fb"
+    assert code == 0
+    assert len(hits) == 1
+    assert hits[0]["method"] == "POST"
+    assert hits[0]["body"] == {"note": "back"}
+    assert f"resume strategy {ident}? [y/N]" in captured.err
+    assert "resumed" in captured.out
+    assert REFRESH not in captured.out
+    assert ACCESS not in captured.out
+    assert cfg_home.is_dir()

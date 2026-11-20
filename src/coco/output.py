@@ -72,9 +72,38 @@ def redact_approval(value):
     return value
 
 
-def out(text: str, end: str = "\n") -> None:
+_MAX_KEY = 256
+_SECRET_KEYS = frozenset(
+    {"apikey", "token", "accesstoken", "refreshtoken", "sessiontoken", "secret",
+     "clientsecret", "password", "authorization", "codeverifier", "bearer"}
+)
+
+
+def redact_obj(value):
+    """Mask secret-named keys and token-shaped strings, recursively, before serializing."""
+    if isinstance(value, dict):
+        result: dict = {}
+        for key, item in value.items():
+            if isinstance(key, str):
+                secret = key.replace("_", "").replace("-", "").lower() in _SECRET_KEYS
+                shown = "***" if len(key) > _MAX_KEY else redact_text(key)
+                item = "***" if secret else redact_obj(item)
+                while shown in result:  # masked keys must not overwrite siblings
+                    shown += "'"
+                result[shown] = item
+            else:
+                result[key] = redact_obj(item)
+        return result
+    if isinstance(value, list):
+        return [redact_obj(item) for item in value]
+    if isinstance(value, str):
+        return redact_text(value)
+    return value
+
+
+def out(text: str, end: str = "\n", *, redacted: bool = False) -> None:
     stream = sys.stdout
-    stream.write(clean(redact_text(text)))
+    stream.write(clean(text if redacted else redact_text(text)))
     stream.write(end)
     stream.flush()
 
