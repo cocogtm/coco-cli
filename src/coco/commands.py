@@ -1,0 +1,95 @@
+"""Logout and whoami. Refresh tokens stay on disk; access tokens do not."""
+
+from __future__ import annotations
+
+import base64
+import json
+
+from coco import authapi, creds
+from coco.config import Exit
+from coco.output import err, out
+
+_EXPIRED = "Your CLI login expired or was revoked. Run `coco login`."
+_CLAIMS = ("email", "sub", "workspace", "workspaceId", "org_id")
+
+
+def _access_token(app: str, entry: dict) -> str:
+    refresh_token = entry.get("refreshToken")
+    if not isinstance(refresh_token, str) or refresh_token == "":
+        raise authapi.AuthError()
+    issued = authapi.refresh(app, refresh_token)
+    token = issued.get("token")
+    if not isinstance(token, str) or token == "":
+        raise authapi.ApiError("invalid response")
+    return token
+
+
+def _fail(exc: Exception) -> int:
+    if isinstance(exc, authapi.InvalidGrant):
+        err(_EXPIRED)
+        return Exit.AUTH
+    if isinstance(exc, authapi.ApiTimeout):
+        err(str(exc))
+        return Exit.TIMEOUT
+    err(str(exc))
+    if isinstance(exc, authapi.AuthError):
+        return Exit.AUTH
+    return Exit.BACKEND
+
+
+def logout(app: str) -> int:
+    entry = creds.load(app)
+    if entry is None:
+        out("not signed in")
+        return Exit.OK
+    login_id = entry.get("loginId")
+    if login_id is not None and login_id != "":
+        try:
+            token = _access_token(app, entry)
+            authapi.revoke(app, str(login_id), token)
+        except (authapi.AuthError, authapi.ApiError) as exc:
+            if "not_found" not in str(exc):  # 404 not_found: already gone
+                err("server-side revoke failed: " + str(exc))
+    creds.delete(app)
+    out("signed out")
+    return Exit.OK
+
+
+def _jwt_payload(token: str) -> dict | None:
+    parts = token.split(".")
+    if len(parts) != 3 or parts[1] == "":
+        return None
+    padded = parts[1] + "=" * (-len(parts[1]) % 4)
+    try:
+        raw = base64.urlsafe_b64decode(padded)
+        data = json.loads(raw.decode("utf-8"))
+    except (ValueError, json.JSONDecodeError, UnicodeError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    return data
+
+
+def whoami(app: str) -> int:
+    entry = creds.load(app)
+    if entry is None:
+        err("not signed in")
+        return Exit.AUTH
+    try:
+        token = _access_token(app, entry)
+    except (authapi.AuthError, authapi.ApiError) as exc:
+        return _fail(exc)
+    payload = _jwt_payload(token)
+    if payload is None:
+        err("malformed token")
+        return Exit.PROTOCOL
+    lines = [app]
+    for key in _CLAIMS:
+        if key not in payload:
+            continue
+        value = payload[key]
+        if value is None or isinstance(value, (dict, list)):
+            continue
+        lines.append(f"{key}: {value}")
+    out("\n".join(lines))
+    return Exit.OK
