@@ -299,3 +299,18 @@ def test_each_clarify_question_is_shown_right_before_its_answer(capsys) -> None:
     assert got == {"B": "bill@x.io", "T": "tech@x.io"}
     assert "Billing" in seen[0] and "Technical" not in seen[0]
     assert "Technical" in seen[1] and "Billing" not in seen[1]
+
+
+def test_quit_at_text_question_cancels_the_turn_never_answers(drive) -> None:
+    card = {"type": "text_question", "cardId": "K2", "question": {"id": "Q2", "ask": "Why?"}}
+    _c, frames, _p, _s = drive([card], ["/quit"])
+    assert [f["type"] for f in frames if f["type"] != "chat"] == ["cancel"]
+
+
+def test_huge_all_digit_paste_reprompts_instead_of_raising() -> None:
+    from coco import cards
+
+    lines = iter(["9" * 5000, "1"])
+    assert cards._number(lambda _p: next(lines), "n: ", 1, 3) == 1
+    frame = {"taskId": "T1", "toolArgs": {"choices": ["a"]}}  # free text is a valid clarify answer
+    assert cards._clarify(frame, lambda _p: "9" * 5000)["responseText"] == "9" * 5000

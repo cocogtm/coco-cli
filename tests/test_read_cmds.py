@@ -226,3 +226,17 @@ def test_invalid_grant_deletes_login_and_exits_auth(fake_api, cfg_home, capsys) 
     assert "coco login" in captured.err
     assert load(app) is None
     assert REFRESH not in captured.out + captured.err
+
+
+def test_invalid_grant_survives_unwritable_creds_store(fake_api, cfg_home, capsys, monkeypatch) -> None:
+    app = fake_api.url
+    _sign_in(app)
+    fake_api.handlers["/api/auth/cli/refresh"] = lambda _req: (401, {"detail": "invalid_grant"})
+
+    def boom(*_a, **_k):
+        raise OSError("read-only store")
+
+    monkeypatch.setattr("coco.creds.delete", boom)
+    code = main(["strategies", "list", "--app", app])
+    assert code == 2
+    assert "coco login" in capsys.readouterr().err

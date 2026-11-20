@@ -358,3 +358,16 @@ def test_logout_deletes_credentials_when_revoke_times_out(
     assert logout(app) == 0
     assert load(app) is None
     assert "revoke failed" in capsys.readouterr().err
+
+
+def test_whoami_invalid_grant_survives_unwritable_creds_store(fake_api, cfg_home, capsys, monkeypatch) -> None:
+    app = fake_api.url
+    save(app, {"refreshToken": "coco_cli_abc", "loginId": "L1", "name": "ada"})
+    fake_api.handlers["/api/auth/cli/refresh"] = lambda _req: (401, {"detail": "invalid_grant"})
+
+    def boom(*_a, **_k):
+        raise OSError("read-only store")
+
+    monkeypatch.setattr("coco.creds.delete", boom)
+    assert whoami(app) == 2
+    assert "coco login" in capsys.readouterr().err

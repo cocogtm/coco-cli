@@ -43,7 +43,10 @@ def run(app: str, args, *, access=None) -> int:
     except AuthError as exc:
         err(_EXPIRED)  # first: a store that cannot be rewritten must not hide the way out
         if isinstance(exc, InvalidGrant):  # refresh token dead: drop it, never a newer login
-            creds.delete(app, only_if_refresh=access.refresh_token)
+            try:
+                creds.delete(app, only_if_refresh=access.refresh_token)
+            except Exception:  # noqa: BLE001, S110 - best effort: the way out was already printed
+                pass
         return Exit.AUTH
     except ApiTimeout as exc:
         err(str(exc))

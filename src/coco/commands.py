@@ -80,7 +80,10 @@ def whoami(app: str) -> int:
     except (authapi.AuthError, authapi.ApiError) as exc:
         code = _fail(exc)
         if isinstance(exc, authapi.InvalidGrant):
-            creds.delete(app, only_if_refresh=entry.get("refreshToken"))
+            try:
+                creds.delete(app, only_if_refresh=entry.get("refreshToken"))
+            except Exception:  # noqa: BLE001, S110 - best effort: the hint was already printed
+                pass
         return code
     payload = _jwt_payload(token)
     if payload is None:
