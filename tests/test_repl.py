@@ -5,10 +5,13 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
 
 import pytest
 
+from coco import repl as repl_mod
 from coco.authapi import AccessToken
+from coco.config import Exit
 from coco.creds import save
 from coco.repl import Repl
 from coco.ws_client import AuthRejected, WsClient, WsProtocolError
@@ -411,3 +414,46 @@ def test_bootstrap_card_pushed_before_session_is_announced(fake_ws, fake_api, cf
     repl = Repl(fake_ws.url, read_line=lambda _p: next(lines), access=AccessToken(fake_api.url, "coco_cli_RT"))
     assert repl.run() == 0
     assert "meta_review: review in the web app" in capsys.readouterr().out
+
+
+def test_chat_after_a_cancelled_first_turn_starts_a_new_conversation(fake_ws, fake_api, cfg_home) -> None:
+    state = {"n": 0}
+
+    async def on_chat(ws, _frame: dict) -> None:
+        state["n"] += 1
+        if state["n"] == 1:
+            await ws.send(json.dumps({"type": "cancelled"}))  # no conversation id yet
+        else:
+            await ws.send(json.dumps({"type": "complete", "conversationId": "B", "message": "answer B"}))
+
+    fake_ws.on_chat = on_chat
+    save(fake_ws.url, {"refreshToken": "coco_cli_RT"})
+    lines = iter(["hello", "again", "/quit"])
+
+    def read_line(_prompt: str) -> str:
+        line = next(lines)
+        if line == "again":
+            time.sleep(0.3)
+        return line
+
+    repl = Repl(fake_ws.url, read_line=read_line, access=AccessToken(fake_api.url, "coco_cli_RT"))
+    assert repl.run() == 0
+    frames = fake_ws.conns[-1]["frames"]
+    assert {"type": "session_ready", "newChat": True} in frames
+    assert any(f["type"] == "chat" and f.get("startNew") for f in frames)
+
+
+def test_revoke_recorded_while_retiring_ends_the_prompt_without_input(cfg_home) -> None:
+    def read_line(_prompt: str) -> str:
+        raise AssertionError("no input may be needed once the login is revoked")
+
+    repl = Repl("http://127.0.0.1:1", read_line=read_line)
+    repl._revoked_seen = True  # recorded by _drop() while /new retired a socket; _client is None
+
+    async def go():
+        try:
+            await asyncio.wait_for(repl._prompt(), 3)
+        except repl_mod._PromptEnded as ended:
+            return ended.status
+
+    assert asyncio.run(go()) == Exit.AUTH

@@ -221,10 +221,11 @@ class WsClient:
             async with asyncio.timeout(15):
                 while True:
                     frame = await self.recv()
-                    if frame.get("type") == "session":
+                    kind = frame.get("type")
+                    if kind == "session":
                         return
-                    if frame.get("type") in BOOTSTRAP_CARDS:  # only what repl announces; the rest is dropped
-                        self.early.append(frame)
+                    if isinstance(kind, str) and kind in BOOTSTRAP_CARDS and not frame.get("conversationId"):
+                        self.early.append({"type": kind})  # only what repl announces, and only its kind
         except (AuthRejected, TokenExpired, AuthUnavailable):
             await self.close()
             raise

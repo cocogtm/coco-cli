@@ -118,6 +118,8 @@ class Repl:
 
     async def _prompt(self) -> str:
         """read_line on a daemon thread, so the loop keeps parsing the socket while the prompt waits."""
+        if self._revoked_seen:  # a revoke recorded while a socket was retired: no prompt wait can see it
+            raise _PromptEnded(await self._revoked())
         if self._carry is not None:  # typed at an abandoned card prompt: a card answer, never chat
             failed, value = self._carry
             self._carry = None
@@ -140,7 +142,7 @@ class Repl:
         ended = asyncio.ensure_future(client.wait_ended())
         try:
             await asyncio.wait({waiter, ended}, return_when=asyncio.FIRST_COMPLETED)
-            if not waiter.done():  # the socket ended while the prompt waits: a revoked login ends the run now
+            if ended.done():  # the socket ended (even with input ready): a revoked login ends the run now
                 self._absorb(client)
                 if self._revoked_seen:
                     raise _PromptEnded(await self._revoked())
@@ -231,6 +233,8 @@ class Repl:
     def _forget_owed(self, runner: asyncio.Runner) -> None:
         """A cancelled turn's late frames cannot reach a conversation the user moved on to: new socket."""
         if self._owed is not None or self._owed_first:
+            if self._owed_first and not self.conversation_id:
+                self._started = False
             self._owed, self._owed_first, self._resume = None, False, None
             runner.run(self._drop())
 
@@ -349,8 +353,16 @@ class Repl:
     async def _turn(self, text: str) -> int | None:
         if self._owed is not None or self._owed_first:
             # a cancelled turn's late complete would end this one on a reused socket; keep the conversation id
+            if self._owed_first and not self.conversation_id:
+                self._started = False  # the cancelled first chat never started a conversation: B must
             self._owed, self._owed_first, self._resume = None, False, None
-            await self._drop()
+            retiring = self._client
+            try:
+                await self._drop()
+            except asyncio.CancelledError:  # Ctrl-C while retiring: finish the close, back to the prompt
+                if retiring is not None:
+                    await retiring.close()
+                return None
         frame = self._chat_frame(text)
         self._new_chat = bool(frame.get("startNew"))
         self._first_chat = self._new_chat
@@ -534,12 +546,13 @@ class Repl:
         except asyncio.CancelledError:
             raise
         except TimeoutError:
+            closed: BaseException | None = None
             try:
                 answered = await self._read_until_end(buffered_only=True)  # an answer that landed first is kept
-            except Exception:  # noqa: BLE001 - the interrupted path below reports it
-                answered = False
+            except Exception as exc:  # noqa: BLE001 - the interrupted path below reports it
+                answered, closed = False, exc  # a buffered classified close (TokenExpired, ...) wins
             if not answered:
-                return await self._mid_turn_close(WsClosed("cancel not answered"))
+                return await self._mid_turn_close(closed or WsClosed("cancel not answered"))
             self._resume = None
             await self._drop()  # the stalled socket is not reused
         except AuthRejected as exc:

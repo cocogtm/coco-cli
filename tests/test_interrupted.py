@@ -1007,11 +1007,64 @@ def test_complete_buffered_while_the_cancel_write_stalls_is_printed_not_lost(
     fake_ws, fake_api, cfg_home, capsys, monkeypatch
 ) -> None:
     monkeypatch.setattr(repl_mod, "_DRAIN", 0.6)
+    release = threading.Event()  # the fake server runs on its own loop
 
     async def on_chat(ws, _frame: dict) -> None:
         await ws.send(json.dumps({"type": "token", "content": "hi ", "seq": 1}))
-        await asyncio.sleep(0.3)
+        while not release.is_set():  # the complete lands only once the cancel write is stalling
+            await asyncio.sleep(0.01)
         await ws.send(json.dumps({"type": "complete", "conversationId": "C1", "message": "the answer", "seq": 2}))
+
+    fake_ws.on_chat = on_chat
+    save(fake_ws.url, {"refreshToken": "coco_cli_RT"})
+    repl = _repl(fake_ws, fake_api)
+    entered = asyncio.Event()
+
+    async def go():
+        try:
+            await _wait_for_token(repl)
+
+            async def stalled(_frame):
+                entered.set()
+                release.set()
+                await asyncio.sleep(3600)
+
+            repl._client.send = stalled
+            status = await asyncio.wait_for(repl._on_cancel(), 3)
+            assert entered.is_set()
+            return status, repl._client  # the stalled socket must already be dropped
+        finally:
+            await repl._drop()
+
+    status, client_after = asyncio.run(go())
+    assert status is None and client_after is None
+    captured = capsys.readouterr()
+    assert repl.conversation_id == "C1"
+    assert _INTERRUPTED not in captured.err
+    assert "web: " in captured.out  # the complete was processed
+
+
+async def _wait_for_token(repl: Repl) -> None:
+    await repl._open()
+    await repl._client.send({"type": "chat", "message": "hi"})
+    for _ in range(100):
+        if repl._client.buffered():
+            return
+        await asyncio.sleep(0.02)
+    raise AssertionError("no frame buffered")
+
+
+def test_buffered_token_expired_close_during_a_stalled_cancel_write_clears_the_token(
+    fake_ws, fake_api, cfg_home, monkeypatch
+) -> None:
+    monkeypatch.setattr(repl_mod, "_DRAIN", 0.4)
+    release = threading.Event()  # the fake server runs on its own loop
+
+    async def on_chat(ws, _frame: dict) -> None:
+        await ws.send(json.dumps({"type": "token", "content": "hi ", "seq": 1}))
+        while not release.is_set():
+            await asyncio.sleep(0.01)
+        await ws.close(4401, "Token expired")
 
     fake_ws.on_chat = on_chat
     save(fake_ws.url, {"refreshToken": "coco_cli_RT"})
@@ -1019,18 +1072,68 @@ def test_complete_buffered_while_the_cancel_write_stalls_is_printed_not_lost(
 
     async def go():
         try:
-            await _wait_buffered(repl)()
+            await _wait_for_token(repl)
+            assert repl.access._token is not None
 
             async def stalled(_frame):
+                release.set()
                 await asyncio.sleep(3600)
 
             repl._client.send = stalled
-            return await asyncio.wait_for(repl._on_cancel(), 3)
+            await asyncio.wait_for(repl._on_cancel(), 3)
+            return repl.access._token
         finally:
             await repl._drop()
 
+    assert asyncio.run(go()) is None  # the rejected JWT is not reused
+
+
+def test_frame_with_a_non_string_type_before_session_is_skipped(fake_ws, fake_api, cfg_home) -> None:
+    async def on_session(ws, _frame: dict) -> None:
+        await ws.send(json.dumps({"type": []}))
+        await ws.send(json.dumps({"type": {"a": 1}}))
+        await ws.send(json.dumps({"type": "meta_review", "conversationId": "C9"}))  # never announced: not kept
+        await ws.send(json.dumps({"type": "session", "token": "S1"}))
+
+    fake_ws.on_session = on_session
+    save(fake_ws.url, {"refreshToken": "coco_cli_RT"})
+    client = WsClient(fake_ws.url, AccessToken(fake_api.url, "coco_cli_RT"))
+
+    async def go():
+        try:
+            await client.connect()
+            return list(client.early)
+        finally:
+            await client.close()
+
+    assert asyncio.run(go()) == []
+
+
+def test_ctrl_c_while_retiring_the_old_socket_returns_to_the_prompt(
+    fake_ws, fake_api, cfg_home
+) -> None:
+    save(fake_ws.url, {"refreshToken": "coco_cli_RT"})
+    repl = _repl(fake_ws, fake_api)
+
+    async def go():
+        await repl._open()
+        old = repl._client
+        repl._owed = "C1"
+        closing = asyncio.Event()
+        real_close = old.close
+
+        async def slow_close():
+            closing.set()
+            await asyncio.sleep(3600)
+            await real_close()
+
+        old.close = slow_close
+        task = asyncio.ensure_future(repl._turn("B"))
+        await asyncio.wait_for(closing.wait(), 3)
+        old.close = real_close  # the finishing close must work
+        task.cancel()  # Ctrl-C while B retires A's socket
+        status = await asyncio.wait_for(task, 3)
+        assert old.closed
+        return status
+
     assert asyncio.run(go()) is None
-    captured = capsys.readouterr()
-    assert repl.conversation_id == "C1"
-    assert _INTERRUPTED not in captured.err
-    assert "web: " in captured.out  # the complete was processed
