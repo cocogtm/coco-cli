@@ -80,7 +80,7 @@ _GUARD_KEY = re.compile(  # left boundary keeps statuscode / exit_code / country
     r"(?<![a-z0-9_])(?:code|auth_code|authorization_code|code_verifier|codeverifier|verifier"
     r"|api[_-]?key|access[_-]?token|refresh[_-]?token|session[_-]?token|client[_-]?secret"
     r"|token|secret|password|authorization|cookie|bearer)[\"']*\s*+[=:]\s*+"
-    r"(?!(?:\[redacted\]|\*\*\*)(?:[&#;,\s\"})\]]|$))"
+    r"(?![\"']?(?:\[redacted\]|\*\*\*)(?:[&\s}]|[\"'](?:[\s,}\]&;]|$)|$))"
 )
 _GUARD_MARK = "[redacted: line contains a credential field]"
 

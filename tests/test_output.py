@@ -100,6 +100,9 @@ _LEAK_LINES = [
     "payload 'code': 'a\\'b EXAMPLE'",
     "/cb?co%2564e=EXAMPLE",
     "  indented token = EXAMPLE",
+    "code=[redacted]#EXAMPLE",
+    "code=[redacted],EXAMPLE",
+    "token=***;EXAMPLE",
 ]
 
 
