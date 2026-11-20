@@ -850,3 +850,25 @@ def test_ctrl_c_in_herdr_release_never_skips_the_hint_or_the_delete(
     assert repl.run() == Exit.AUTH
     assert "coco login" in capsys.readouterr().err
     assert load(fake_ws.url) is None
+
+
+def test_a_revoked_close_arriving_during_close_survives_ctrl_c_in_close() -> None:
+    protocol = SimpleNamespace(close_rcvd=None)
+    ws = SimpleNamespace(state=SimpleNamespace(name="CLOSING"), close_code=None, close_reason=None,
+                         protocol=protocol)
+
+    async def go():
+        client = WsClient("http://x", None)
+        client._ws = ws
+        client._pump_task = asyncio.ensure_future(asyncio.sleep(3600))
+        closing = asyncio.ensure_future(client.close())
+        await asyncio.sleep(0)  # the first snapshot saw nothing; close() now waits on the pump
+        protocol.close_rcvd = Close(4401, "CLI login revoked")  # the revoke lands during that wait
+        closing.cancel()  # Ctrl-C
+        try:
+            await closing
+        except asyncio.CancelledError:
+            pass
+        return client._first_close
+
+    assert asyncio.run(go()) == (4401, "CLI login revoked")
