@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 
 def _replies(frames: list[dict]) -> list[dict]:
     return [f for f in frames if f["type"] not in ("chat", "cancel")]
@@ -314,3 +316,29 @@ def test_huge_all_digit_paste_reprompts_instead_of_raising() -> None:
     assert cards._number(lambda _p: next(lines), "n: ", 1, 3) == 1
     frame = {"taskId": "T1", "toolArgs": {"choices": ["a"]}}  # free text is a valid clarify answer
     assert cards._clarify(frame, lambda _p: "9" * 5000)["responseText"] == "9" * 5000
+
+
+def test_zero_padded_menu_number_selects_the_option() -> None:
+    from coco import cards
+
+    assert cards._index("0000000001", 1, 3) == 1
+    assert cards._index("0" * 50 + "2", 1, 3) == 2
+    assert cards._index("0" * 20, 1, 3) is None  # all zeros is 0: out of range
+    assert cards._index("9" * 5000, 1, 3) is None
+    lines = iter(["0000000002"])
+    assert cards._number(lambda _p: next(lines), "n: ", 1, 3) == 2
+
+
+@pytest.mark.parametrize("cmd", ["/new", "/open B", "/mode auto", "/attach f.txt"])
+def test_repl_commands_at_a_text_question_cancel_the_turn_never_answer(drive, capsys, cmd) -> None:
+    card = {"type": "text_question", "cardId": "K2", "question": {"id": "Q2", "ask": "Why?"}}
+    _c, frames, _p, _s = drive([card], [cmd])
+    assert [f["type"] for f in frames if f["type"] != "chat"] == ["cancel"]
+    assert f"(turn cancelled; type {cmd} at the > prompt)" in capsys.readouterr().err
+
+
+def test_skip_still_declines_a_clarification() -> None:
+    from coco import cards
+
+    frame = {"taskId": "T1", "toolArgs": {"choices": ["a"]}}
+    assert cards._clarify(frame, lambda _p: "/skip") == cards.approval_response_frame("T1", False)
