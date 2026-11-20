@@ -1,0 +1,476 @@
+"""In-terminal answers for interactive server cards.
+
+One dispatch table (HANDLERS). Each handler prints the card, reads explicit line answers through
+`ask`, and returns the reply frames (None: cannot be answered here, print a web link instead).
+Nothing here answers for the user: no default, no approve-all, no mode-dependent shortcut.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field
+
+from coco.output import out as _out
+from coco.output import redact_approval
+from coco.ws_client import (
+    approval_response_frame,
+    choice_response_frame,
+    strategy_pick_frame,
+    text_response_frame,
+)
+
+LINK_FIRST = frozenset(
+    {"belief_review", "meta_review", "multi_select_card", "composite_card", "scrape_confirm"}
+)
+DISPLAY = frozenset(
+    {
+        "container_session",
+        "token",
+        "tool_start",
+        "tool_progress",
+        "tool_result",
+        "complete",
+        "error",
+        "cancelled",
+        "assistant_status",
+        "approval_expired",
+        "credit_estimate",
+        "balance_update",
+        "budget_warning",
+        "autonomous_action",
+        "artifact_ready",
+        "strategy_saved",
+        "entitlement_denied",
+        "onboarding_progress",
+        "onboarding_complete",
+    }
+)
+
+KNOWN_TYPES = frozenset(
+    {
+        "api_call",
+        "hubspot_write",
+        "mcp_write",
+        "strategy_run",
+        "strategy_step",
+        "paid_tool",
+        "browser_session",
+        "egress_url",
+    }
+)
+WRITE_CARDS = frozenset(
+    {"approval_needed", "approval_batch_ready", "strategy_draft", "save_strategy"}
+)
+_FULL_PREVIEW = ("full_arguments_preview", "fullArgumentsPreview")
+_MAX_VALUE = 700
+
+
+def out(text: str, end: str = "\n") -> None:
+    """Every card field comes from the server: redact like the web approval card."""
+    _out(redact_approval(text), end)
+
+
+class Abort(Exception):
+    """EOF or Ctrl-C at a card prompt: the caller cancels the turn."""
+
+
+@dataclass
+class Turn:
+    pending: dict[str, dict] = field(default_factory=dict)
+    expired: dict[str, str] = field(default_factory=dict)
+    answered: set[str] = field(default_factory=set)
+    versions: dict[str, int] = field(default_factory=dict)
+    linked: set[str] = field(default_factory=set)
+
+
+def _s(value: object) -> str:
+    return value if isinstance(value, str) else ""
+
+
+def _r(value: object) -> str:
+    """Redact a server field on its own, before any display prefix hides a JSON start."""
+    return _s(redact_approval(_s(value)))
+
+
+def _read(ask, prompt: str) -> str:
+    try:
+        line = ask(prompt)
+    except (EOFError, KeyboardInterrupt):
+        raise Abort from None
+    return line.strip() if isinstance(line, str) else ""
+
+
+def reject_all(prompt: str) -> str:
+    """Stand-in reader when stdin cannot be trusted: every write approval is declined."""
+    if prompt.startswith("answer ("):
+        return "/skip"
+    return "o" if prompt.startswith("[s]ave") else "n"  # save_strategy: run once, never schedule
+
+
+def reply_id(reply: dict) -> str:
+    return _s(reply.get("taskId")) or _s(reply.get("cardId"))
+
+
+def _clip(text: str, limit: int = _MAX_VALUE) -> str:
+    return text if len(text) <= limit else text[:limit] + "..."
+
+
+def _verb(line: str) -> tuple[str, str]:
+    head, _, rest = line.partition(" ")
+    return head.lower(), rest.strip()
+
+
+def _classify(frame: dict) -> str:
+    payload = frame.get("payload")
+    if isinstance(payload, dict) and payload.get("type") in KNOWN_TYPES:
+        return "known"
+    if frame.get("toolName") == "clarify" and payload is None:
+        return "clarify"
+    return "unknown"
+
+
+def _approval_lines(frame: dict) -> list[str]:
+    lines = [f"APPROVAL  {redact_approval(_s(frame.get('toolName')))}"]
+    if _s(frame.get("description")):
+        lines.append(redact_approval(_s(frame["description"])))
+    payload = frame.get("payload")
+    if isinstance(payload, dict):
+        safe = redact_approval(payload)
+        if _s(safe.get("type")):
+            lines.append(f"type: {safe['type']}")
+        keys = [k for k in _FULL_PREVIEW if k in safe]
+        keys += [k for k in safe if k not in keys and k != "type"]
+        for key in keys:
+            value = safe[key]
+            text = value if isinstance(value, str) else json.dumps(value, indent=2, default=str)
+            lines.append(f"  {key}: " + _clip(text).replace("\n", "\n    "))
+    credits = frame.get("estimatedCredits")
+    if isinstance(credits, (int, float)) and not isinstance(credits, bool):
+        lines.append(f"credits: {credits}")
+    if _s(frame.get("reflection")):
+        lines.append(f"reflection: {redact_approval(frame['reflection'])}")
+    if frame.get("repeat") == "after_failure":
+        lines.append("note: same call failed earlier")
+    return lines
+
+
+def _print(lines: list[str]) -> None:
+    for line in lines:
+        out(line)
+
+
+def _decide(ask, prompt: str, allowed: dict[str, str]) -> tuple[str, str]:
+    """Re-prompt until the first word is an allowed key; no default exists."""
+    while True:
+        head, note = _verb(_read(ask, prompt))
+        if head in allowed:
+            return allowed[head], note
+
+
+_YN = {"y": "y", "yes": "y", "n": "n", "no": "n"}
+_NO = {"n": "n", "no": "n", "r": "n"}
+
+
+def _clarify(frame: dict, ask) -> dict:
+    tid = frame["taskId"]
+    choices = frame.get("toolArgs", {}).get("choices") if isinstance(frame.get("toolArgs"), dict) else None
+    options = [c for c in choices if isinstance(c, str)] if isinstance(choices, list) else []
+    for number, choice in enumerate(options, 1):
+        out(f"  {number}) {_r(choice)}")
+    while True:
+        answer = _read(ask, "answer (/skip to decline): ")
+        if answer == "/skip":
+            return approval_response_frame(tid, False)
+        if answer.isdecimal() and 1 <= int(answer) <= len(options):
+            answer = options[int(answer) - 1]
+        if answer:
+            return approval_response_frame(tid, True, answer)
+
+
+def approval_needed(frame: dict, ask, st: Turn) -> list[dict] | None:
+    tid = frame.get("taskId")
+    if not isinstance(tid, str) or tid == "":
+        return None
+    if tid in st.answered or tid in st.expired:
+        return []
+    if isinstance(frame.get("batchId"), str) and frame["batchId"]:
+        st.pending[tid] = frame  # prompted once, at approval_batch_ready
+        return []
+    st.pending.pop(tid, None)
+    _print(_approval_lines(frame))
+    kind = _classify(frame)
+    if kind == "clarify":
+        reply = _clarify(frame, ask)
+    elif kind == "known":
+        choice, note = _decide(ask, "approve? [y]es / [n]o (+note): ", _YN)
+        reply = approval_response_frame(tid, choice == "y", note or None, choice == "n")
+    else:
+        out("unrecognised action; can only reject")
+        _, note = _decide(ask, "reject? [n]o: ", _NO)
+        reply = approval_response_frame(tid, False, note or None, True)
+    return [reply]
+
+
+def approval_batch_ready(frame: dict, ask, st: Turn) -> list[dict] | None:
+    ids = frame.get("taskIds")
+    if not isinstance(ids, list) or not ids or not all(isinstance(i, str) for i in ids):
+        return None
+    live: list[dict] = []
+    heads: dict[str, str] = {}
+    reject_only = False
+    for number, tid in enumerate(ids, 1):
+        head = f"[{number}/{len(ids)}]"
+        member = st.pending.get(tid)
+        if tid in st.answered:
+            out(f"{head} {tid} (already answered)")
+        elif tid in st.expired:
+            out(f"{head} {tid} (expired, skipped)")
+        elif member is None:
+            out(f"{head} {tid} (not received)")
+            reject_only = True
+        else:
+            heads[tid] = head
+            if _classify(member) != "clarify":  # a question is shown right before its own answer
+                out(head)
+                _print(_approval_lines(member))
+            if _classify(member) == "unknown":
+                out("unrecognised action")
+                reject_only = True
+            live.append(member)
+    if not live:
+        return []
+    if reject_only:  # clarifications are rejected unasked: show them now
+        for m in live:
+            if _classify(m) == "clarify":
+                out(heads[m["taskId"]])
+                _print(_approval_lines(m))
+    clarify = [m for m in live if _classify(m) == "clarify"]
+    plain = [m for m in live if m not in clarify]
+    note = ""
+    approve = False
+    if reject_only:
+        out("batch has an unrecognised or missing action; can only reject")
+        _, note = _decide(ask, "reject this batch? [n]o: ", _NO)
+    elif plain:
+        suffix = " (clarify questions are asked separately)" if clarify else ""
+        choice, note = _decide(
+            ask, f"approve all {len(plain)} listed actions in this batch? [y]es / [n]o{suffix}: ", _YN
+        )
+        approve = choice == "y"
+    cancel = not approve and not clarify
+    replies = []
+    last_plain = max((i for i, m in enumerate(live) if m not in clarify or reject_only), default=-1)
+    for index, member in enumerate(live):
+        last = index == len(live) - 1
+        if member in clarify and not reject_only:
+            out(heads[member["taskId"]])
+            _print(_approval_lines(member))
+            replies.append(_clarify(member, ask))  # an answer must come from the user
+            continue
+        replies.append(
+            approval_response_frame(
+                member["taskId"],
+                approve,
+                note if index == last_plain and not approve and note else None,
+                cancel and last,
+            )
+        )
+    return replies  # repl drops each member from pending once its reply is sent
+
+
+def display(kind: str, frame: dict, st: Turn) -> bool:
+    """Compact lines for frames the user should see; False means the caller decides."""
+    if kind == "approval_expired":
+        tid = _s(frame.get("taskId"))
+        st.expired[tid] = _s(frame.get("reason"))
+        st.pending.pop(tid, None)
+        out(f"approval {tid} expired: {_r(frame.get('reason'))}")
+    elif kind == "autonomous_action":
+        out("auto: " + _r(frame.get("content")))
+    elif kind == "strategy_saved":
+        out(f"saved strategy: {_r(frame.get('strategyTitle'))}")
+    elif kind == "entitlement_denied":
+        out(
+            f"not available on your plan: {_r(frame.get('feature'))} "
+            f"(needs {_r(frame.get('requiredTier'))})"
+        )
+    elif kind == "budget_warning":
+        out("budget: " + _r(frame.get("message")))
+    else:
+        return False
+    return True
+
+
+CUSTOM = "__custom__"
+
+
+def _nonempty(ask, prompt: str) -> str:
+    while True:
+        answer = _read(ask, prompt)
+        if answer:
+            return answer
+
+
+def _number(ask, prompt: str, low: int, high: int) -> int:
+    while True:
+        answer = _read(ask, prompt)
+        if answer.isdecimal() and low <= int(answer) <= high:
+            return int(answer)
+
+
+def _ids(*values: object) -> bool:
+    return all(isinstance(v, str) and v for v in values)
+
+
+def choice_card(frame: dict, ask, st: Turn) -> list[dict] | None:
+    card, question = frame.get("cardId"), frame.get("question")
+    if not isinstance(question, dict) or not _ids(card, question.get("id")):
+        return None
+    if card in st.answered:
+        return []
+    meta = (question.get("responseShape") or {}).get("metadata") or {}
+    visible = meta.get("visibleChoiceIds")  # absent: all choices; a list (even empty): only those
+    shown = visible if isinstance(visible, list) else None if visible is None else []
+    choices = [
+        c
+        for c in question.get("choices") or []
+        if isinstance(c, dict) and _ids(c.get("id")) and (shown is None or c["id"] in shown)
+    ]
+    custom = bool(meta.get("allowCustomAnswer"))
+    if not choices and not custom:
+        return None
+    out(_r(question.get("ask")))
+    for number, choice in enumerate(choices, 1):
+        sub = f" - {_r(choice['sub'])}" if _s(choice.get("sub")) else ""
+        out(f"  {number}) {_r(choice.get('label'))}{sub}")
+    if custom:
+        out("  0) other (type your answer)")
+    pick = _number(ask, "choice: ", 0 if custom else 1, len(choices))
+    if pick == 0:
+        text = _nonempty(ask, "your answer: ")
+        return [choice_response_frame(card, question["id"], CUSTOM, custom=text)]
+    chosen = choices[pick - 1]["id"]
+    label = _s(meta.get("detailPrompt"))
+    detail = None
+    required = chosen in (meta.get("detail_required_for") or [])
+    if required or chosen in (meta.get("optional_detail_for") or []) or meta.get("allowDetailText"):
+        if label:
+            out(label)  # server text is printed (cleaned, redacted), never passed to input()
+        if required:
+            detail = _nonempty(ask, "details (required): ")
+        else:
+            detail = _read(ask, "details (optional): ")
+    return [choice_response_frame(card, question["id"], chosen, detail=detail)]
+
+
+def text_question(frame: dict, ask, st: Turn) -> list[dict] | None:
+    card, question = frame.get("cardId"), frame.get("question")
+    if not isinstance(question, dict) or not _ids(card, question.get("id")):
+        return None
+    if card in st.answered:
+        return []
+    out(_r(question.get("ask")))
+    if _s(question.get("placeholder")):
+        out(f"({_r(question['placeholder'])})")
+    while True:
+        if question.get("multiline"):
+            rows: list[str] = []
+            while (row := _read(ask, "... (a lone . ends): ")) != ".":
+                rows.append(row)
+            answer = "\n".join(rows).strip()
+        else:
+            answer = _read(ask, "answer: ")
+        if answer:
+            break
+    return [text_response_frame(card, question["id"], answer)]
+
+
+def strategy_options(frame: dict, ask, st: Turn) -> list[dict] | None:
+    card = frame.get("cardId")
+    options = [o for o in frame.get("options") or [] if isinstance(o, dict) and _ids(o.get("id"))]
+    if not _ids(card) or not options:
+        return None
+    if card in st.answered:
+        return []
+    out(_r(frame.get("prompt")))
+    for number, option in enumerate(options, 1):
+        out(f"  {number}) {_r(option.get('name'))} - {_r(option.get('tagline'))}")
+        if _s(option.get("description")):
+            out(f"     {_r(option['description'])}")
+        for row in option.get("shape") or []:
+            if isinstance(row, dict):
+                out(f"     {_r(row.get('label'))}: {_r(row.get('value'))}")
+        if _s(option.get("tradeoff")):
+            out(f"     tradeoff: {_r(option['tradeoff'])}")
+        if option.get("recommended"):
+            out(f"     (recommended: {_r(option.get('whyRecommended'))})")
+    out("  0) something else")
+    pick = _number(ask, "pick: ", 0, len(options))
+    if pick == 0:
+        return [strategy_pick_frame(card, CUSTOM, save=False, custom=_nonempty(ask, "your answer: "))]
+    return [strategy_pick_frame(card, options[pick - 1]["id"], save=False)]
+
+
+def save_strategy(frame: dict, ask, st: Turn) -> list[dict] | None:
+    card = frame.get("cardId")
+    if not _ids(card):
+        return None
+    if card in st.answered:
+        return []
+    out(f'Save "{_r(frame.get("strategyTitle"))}" as a strategy and run it on your schedule?')
+    choice, _ = _decide(ask, "[s]ave / [o]nce: ", {"s": "s", "save": "s", "o": "o", "once": "o"})
+    if choice == "s":
+        return [strategy_pick_frame(card, "save", save=True)]
+    return [strategy_pick_frame(card, "skip", save=False)]
+
+
+def _item(value: object) -> str:
+    if isinstance(value, dict):
+        for key in ("name", "title", "label", "description", "id"):
+            if _s(value.get(key)):
+                return redact_approval(value[key])
+    if isinstance(value, str):
+        return redact_approval(value)
+    return _clip(json.dumps(redact_approval(value), default=str), 200)
+
+
+def strategy_draft(frame: dict, ask, st: Turn) -> list[dict] | None:
+    tid, sid, draft = frame.get("taskId"), frame.get("strategyId"), frame.get("draft")
+    version = frame.get("version")
+    if not _ids(tid, sid) or not isinstance(draft, dict) or type(version) is not int:
+        return None
+    if tid in st.answered or version < st.versions.get(sid, version):
+        return []
+    st.versions[sid] = version
+    out(f"STRATEGY  {_r(draft.get('title'))}  ({_r(draft.get('type'))}, v{version})")
+    for key in ("objective", "target_segment", "monitoring_cadence"):
+        if draft.get(key):
+            out(f"{key}: {_item(draft[key])}")
+    if draft.get("estimated_cost"):
+        out(f"estimated_cost: {_item(draft['estimated_cost'])}")
+    for key in ("execution_steps", "approval_gates", "risks", "required_integrations"):
+        items = draft.get(key)
+        if isinstance(items, list) and items:
+            out(f"{key}:")
+            for item in items:
+                out(f"  - {_clip(_item(item), 200)}")
+    modes = {"r": "run_now", "m": "monitor", "l": "not_now", "n": "n"}
+    while True:
+        choice, note = _decide(ask, "[r]un now / [m]onitor / [l]ater / [n]o (+reason for n): ", modes)
+        if choice == "n" or not note:
+            break
+        out("a note is only sent with n; answer again")
+    if choice == "n":
+        return [approval_response_frame(tid, False, note or None, True)]
+    return [approval_response_frame(tid, True, activation_mode=choice)]
+
+
+HANDLERS = {
+    "approval_needed": approval_needed,
+    "approval_batch_ready": approval_batch_ready,
+    "choice_card": choice_card,
+    "text_question": text_question,
+    "strategy_options": strategy_options,
+    "save_strategy": save_strategy,
+    "strategy_draft": strategy_draft,
+}

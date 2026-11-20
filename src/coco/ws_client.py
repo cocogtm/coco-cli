@@ -101,6 +101,58 @@ def cancel_frame() -> dict:
     return {"type": "cancel", "reason": "user_stop"}
 
 
+def approval_response_frame(
+    task_id: str,
+    approved: bool,
+    response_text: str | None = None,
+    cancel_after: bool = False,
+    activation_mode: str | None = None,
+) -> dict:
+    frame: dict = {"type": "approval_response", "taskId": task_id, "approved": approved}
+    if response_text:
+        frame["responseText"] = response_text
+    if cancel_after:
+        frame["cancelAfterResponse"] = True
+    if activation_mode:
+        frame["activationMode"] = activation_mode
+    return frame
+
+
+def choice_response_frame(
+    card_id: str,
+    question_id: str,
+    choice_id: str,
+    detail: str | None = None,
+    custom: str | None = None,
+) -> dict:
+    frame: dict = {
+        "type": "choice_response",
+        "cardId": card_id,
+        "questionId": question_id,
+        "choiceId": choice_id,
+    }
+    if detail:
+        frame["detailText"] = detail
+    if custom:
+        frame["customAnswer"] = custom
+    return frame
+
+
+def text_response_frame(card_id: str, question_id: str, answer: str) -> dict:
+    return {"type": "text_response", "cardId": card_id, "questionId": question_id, "answer": answer}
+
+
+def strategy_pick_frame(
+    card_id: str, option_id: str, save: bool | None = None, custom: str | None = None
+) -> dict:
+    frame: dict = {"type": "strategy_pick", "cardId": card_id, "optionId": option_id}
+    if save is not None:
+        frame["save"] = save
+    if custom:
+        frame["customAnswer"] = custom
+    return frame
+
+
 def resume_frame(session_token: str, last_seq: int, new_chat: bool = False) -> dict:
     frame = {"type": "resume", "session_token": session_token, "last_seq": int(last_seq)}
     if new_chat:

@@ -1,0 +1,35 @@
+from coco.output import out, redact_approval
+
+
+def test_out_strips_control_chars_keeps_newline_tab(capsys) -> None:
+    out("a\x1b[31mb\x00\x07\x7f\x9bc\n\td")
+    assert capsys.readouterr().out == "a[31mbc\n\td\n"
+
+
+def test_redact_approval_keys_and_values() -> None:
+    got = redact_approval({"Api-Key": "k", "x": ["cookie: a=b", "ok"], "n": 3})
+    assert got == {"Api-Key": "[redacted]", "x": ["cookie: [redacted]", "ok"], "n": 3}
+
+
+def test_redact_approval_free_text_secret_assignments() -> None:
+    from coco.output import redact_approval
+
+    text = "use code_verifier=abc123 and codeVerifier: def456, refreshToken=ghi789 plus coco_cli_RT-xyz ok"
+    shown = redact_approval(text)
+    for leak in ("abc123", "def456", "ghi789", "coco_cli_RT-xyz"):
+        assert leak not in shown
+    assert redact_approval("verify the code by hand") == "verify the code by hand"
+
+
+def test_redact_approval_quoted_secret_keys_in_prose() -> None:
+    from coco.output import redact_approval
+
+    text = 'Request body: {"code_verifier":"v-123","codeVerifier": "v-456","refreshToken":"r-789"} sent'
+    shown = redact_approval(text)
+    for leak in ("v-123", "v-456", "r-789"):
+        assert leak not in shown
+
+
+def test_redact_approval_quoted_keys_and_url_code_in_prose() -> None:
+    got = redact_approval('Body: {"password":"hunter2"} then /cb?code=abc123&state=s')
+    assert "hunter2" not in got and "abc123" not in got and "state=s" in got

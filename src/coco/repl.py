@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import sys
 import threading
 import urllib.parse
 
-from coco import creds, herdr
+from coco import cards, creds, files, herdr
 from coco.authapi import AccessToken, ApiError, ApiTimeout, AuthError, InvalidGrant
 from coco.config import Exit
 from coco.output import err, notice, out
@@ -35,29 +36,6 @@ _SEND_REFRESH = 300  # ... and below which a chat is not sent on the old socket
 _BACKOFF = (1, 2, 4)  # seconds before each retry after a 1011 `auth check unavailable`
 _SIGINT = 130
 _DRAIN = 2  # seconds to wait for a cancel to be answered
-
-# S5 replaces this with in-terminal cards
-_BLOCKED_KINDS = frozenset(
-    {
-        "approval_needed",
-        "approval_batch_ready",
-        "choice_card",
-        "text_question",
-        "strategy_options",
-        "save_strategy",
-        "strategy_draft",
-    }
-)
-_LINK_KINDS = frozenset(
-    {
-        "belief_review",
-        "meta_review",
-        "multi_select_card",
-        "composite_card",
-        "scrape_confirm",
-    }
-)
-
 
 # the server pushes these at connect, with no conversationId: never the answer to a chat
 _BOOTSTRAP_CARDS = frozenset({"meta_review", "belief_review"})
@@ -88,11 +66,17 @@ def _rejected_resume(message: str) -> bool:
     )
 
 
+_RETRY = object()  # a stale card reader released stdin without reading: the prompt reads itself
+
+
 class Repl:
-    def __init__(self, app: str, *, conversation=None, read_line=input, access=None) -> None:
+    def __init__(
+        self, app: str, *, conversation=None, read_line=input, access=None, interactive=None
+    ) -> None:
         self.app = app
         self.conversation_id = conversation
         self.read_line = read_line
+        self.interactive = sys.stdin.isatty() if interactive is None else interactive
         self.access = access
         self._started = False
         self._client: WsClient | None = None
@@ -111,10 +95,58 @@ class Repl:
         self._revoked_message = _REVOKED
         self._hinted = False
         self._prompt_thread: threading.Thread | None = None
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._reading = False  # a card reader is blocked on stdin
+        self._orphan_wait: asyncio.Future | None = None
+        self._carry: tuple[bool, object] | None = None  # a line read for a cancelled card
+        self._turn_state = cards.Turn()
+        self._cancelling = False
+        self._owed: str | None = None
+        self._owed_first = False  # cancelled turn whose conversation id was not known yet
+        self.mode: str | None = None
+        self.attachments: list[dict] = []
 
     async def _prompt(self) -> str:
         """read_line on a daemon thread, so the loop keeps parsing the socket while the prompt waits."""
-        loop = asyncio.get_running_loop()
+        if self._carry is not None:  # typed at an abandoned card prompt: a card answer, never chat
+            failed, value = self._carry
+            self._carry = None
+            if failed:
+                raise value  # type: ignore[misc]
+            self._not_sent(value)
+        elif self._reading:  # that stale reader still owns stdin; its next line is not chat either
+            self._orphan_wait = asyncio.get_running_loop().create_future()
+            line = await self._orphan_wait
+            if line is not _RETRY:
+                self._not_sent(line)
+        return await self._on_thread(lambda: self.read_line("> "))
+
+    @staticmethod
+    def _not_sent(line: object) -> None:
+        shown = str(line)
+        shown = shown[:40] + "\u2026" if len(shown) > 40 else shown
+        err(f'(card closed \u2014 "{shown}" was not sent; type it again at > to send it as chat)')
+
+    def _orphaned(self, failed: bool, value: object) -> None:
+        """Runs on the stale card thread: hand what it read to the prompt, which reports it (never chat)."""
+        loop = self._loop
+
+        def put() -> None:
+            self._reading = False
+            wait, self._orphan_wait = self._orphan_wait, None
+            if wait is not None and not wait.done():
+                (wait.set_exception if failed else wait.set_result)(value)
+            elif value is not _RETRY:
+                self._carry = (failed, value)
+
+        try:
+            loop.call_soon_threadsafe(put)  # type: ignore[union-attr]
+        except RuntimeError:  # the loop is gone: nobody is waiting
+            pass
+
+    async def _on_thread(self, fn):
+        """Run a blocking call on the daemon thread prompt_blocked() watches (card answers use it too)."""
+        loop = self._loop = asyncio.get_running_loop()
         fut: asyncio.Future = loop.create_future()
 
         def deliver(setter, value) -> None:
@@ -123,7 +155,7 @@ class Repl:
 
         def work() -> None:
             try:
-                value = self.read_line("> ")
+                value = fn()
             except BaseException as exc:  # noqa: BLE001 - EOFError and friends go back to the loop
                 setter, value = fut.set_exception, exc
             else:
@@ -201,8 +233,18 @@ class Repl:
                         break
                     if text == "/new":
                         self.conversation_id = None
+                        self._owed = None
+                        self._owed_first = False
                         self._started = False
+                        self.mode = None
                         out("new conversation")
+                        self._set_mode("")
+                        continue
+                    if text == "/mode" or text.startswith("/mode "):
+                        self._set_mode(text[5:].strip())
+                        continue
+                    if text == "/attach" or text.startswith("/attach "):
+                        self._attach(text[7:].strip())
                         continue
                     if text == "/open" or text.startswith("/open "):
                         target = text[5:].strip()
@@ -211,6 +253,8 @@ class Repl:
                             continue
                         self.conversation_id = target
                         self._started = True
+                        self.mode = None
+                        self._set_mode("")
                         continue
                     try:
                         self._report("working")
@@ -252,6 +296,8 @@ class Repl:
         self._new_chat = bool(frame.get("startNew"))
         self._first_chat = self._new_chat
         self._streamed = False
+        self._turn_state = cards.Turn()
+        self._cancelling = False
         sent = False
         self._side_effect = False
         self._expiries = self._unavailable = 0
@@ -272,6 +318,8 @@ class Repl:
                 if not sent:
                     sent = True  # a send that raises may already have written it: never resend
                     await self._client.send(frame)
+                    if "attachments" in frame:
+                        self.attachments = []  # cleared only once the chat frame is out
                     self._started = True
                     self._new_chat = False
                 await self._read_until_end(resume_pending=resume_sent)
@@ -412,6 +460,7 @@ class Repl:
         client = self._client
         if client is None:
             return await self._mid_turn_close(WsClosed("connection closed"))
+        self._cancelling = True
         try:
             # whole messages already received come first, before and after the cancel attempt
             if not await self._read_until_end(buffered_only=True):
@@ -526,6 +575,16 @@ class Repl:
             if kind == "container_session":
                 continue
             if kind == "complete":
+                done = frame.get("conversationId")
+                if self._owed is not None and done == self._owed and done != self.conversation_id:
+                    self._owed = None  # late complete of a cancelled turn on another conversation
+                    continue
+                if self._owed_first and self.conversation_id and done != self.conversation_id:
+                    self._owed_first = False  # ponytail: no id to match; assumes the first foreign complete
+                    continue
+                if done == self._owed:
+                    self._owed = None
+                self._owed_first = False
                 message = frame.get("message")
                 if not self._streamed and isinstance(message, str):
                     out(message)
@@ -545,25 +604,122 @@ class Repl:
                 err(line)
                 return True
             if kind == "cancelled":
+                self._owed = self.conversation_id  # server may still emit that turn's complete
+                self._owed_first = self.conversation_id is None
                 out("cancelled")
                 return True
             if isinstance(kind, str) and kind in _BOOTSTRAP_CARDS and not frame.get("conversationId"):
                 out(f"{kind}: review in the web app: {self._card_url(frame)}")  # not this turn's
                 continue
-            if isinstance(kind, str) and (kind in _BLOCKED_KINDS or kind in _LINK_KINDS):
-                if kind in _BLOCKED_KINDS:
-                    self._report("blocked")
-                out(f"{kind}: answer in the web app: {self._card_url(frame)}")
-                return True
-            if isinstance(kind, str):
+            if isinstance(kind, str) and kind in cards.HANDLERS:
+                await self._card(kind, frame)
+                continue
+            if isinstance(kind, str) and cards.display(kind, frame, self._turn_state):
+                continue
+            if not isinstance(kind, str):
+                continue
+            if kind in cards.DISPLAY or kind == "session":
                 notice(kind)
+            else:
+                self._link(kind, frame)
+
+    def _ask(self, state: cards.Turn, prompt: str, gone: list | None = None) -> str:
+        # ponytail: a reader thread already blocked in input() after Ctrl-C can still swallow one
+        # line of the next prompt; upgrade path is loop.add_reader / a cancellable reader.
+        def stale() -> bool:
+            return self._cancelling or state is not self._turn_state or bool(gone)
+
+        if stale():
+            raise cards.Abort
+        self._reading = True  # claim stdin before anything slow, so a Ctrl-C here is still handed off
+        try:
+            self._report("blocked")
+            # cancelled during the report: never draw a card prompt nobody can answer
+            line = _RETRY if stale() else self.read_line(prompt)  # a stale read hands its line over below
+        except BaseException as exc:
+            if stale():
+                self._orphaned(True, exc)
+                raise cards.Abort from None
+            self._reading = False
+            raise
+        if stale():
+            self._orphaned(False, line)  # _RETRY: nothing was read, the chat prompt reads itself
+            raise cards.Abort
+        self._reading = False
+        return line
+
+    async def _card(self, kind: str, frame: dict) -> None:
+        """Answer one card the user is shown; a failed send is an ordinary mid-turn close."""
+        if self._cancelling:
+            return
+        state = self._turn_state
+        gone: list[bool] = []  # set on every exit from the await below: the worker never reads again
+        ask = lambda prompt: self._ask(state, prompt, gone)
+        if not self.interactive and kind in cards.WRITE_CARDS:
+            ask = cards.reject_all
+            if f"notty:{kind}" not in state.linked:
+                state.linked.add(f"notty:{kind}")
+                out(f"approval needs an interactive terminal; rejected. open in web: "
+                    f"{self._card_url(frame)}")
+        try:
+            replies = await self._on_thread(lambda: cards.HANDLERS[kind](frame, ask, state))
+        except cards.Abort:
+            self._cancelling = True
+            await self._client.send(cancel_frame())
+            return
+        finally:
+            gone.append(True)
+        if replies is None:
+            self._link(kind, frame)
+            return
+        for reply in replies:
+            await self._client.send(reply)  # WsClosed lands in _turn -> _mid_turn_close
+            state.answered.add(cards.reply_id(reply))
+            state.pending.pop(cards.reply_id(reply), None)
+        self._report("working")
+
+    def _link(self, kind: str, frame: dict) -> None:
+        if kind in self._turn_state.linked:
+            return
+        self._turn_state.linked.add(kind)
+        out(f"open in web to answer: {self._card_url(frame)}")
+
+    def _set_mode(self, value: str) -> None:
+        if value == "":
+            out(f"mode: {self.mode or 'not set (server default)'}")
+        elif value not in ("ask", "autonomous"):
+            err("usage: /mode ask|autonomous")
+        else:
+            self.mode = value
+            out(f"mode: {value}")
+            if value == "autonomous":
+                out("autonomous: record writes run without asking; sends, deletes and paid "
+                    "lookups still ask.")
+
+    def _attach(self, path: str) -> None:
+        if path == "":
+            for item in self.attachments:
+                out(f"queued: {item['displayName']} ({item['sizeBytes']} bytes)")
+            return
+        try:
+            item = files.upload(self.access.app, self.access.get(), path)
+        except (files.AttachError, AuthError, ApiError) as exc:
+            err(f"cannot attach: {exc}")
+            return
+        self.attachments.append(item)
+        out(f"attached: {item['displayName']} ({item['sizeBytes']} bytes)")
 
     def _chat_frame(self, message: str) -> dict:
+        extra: dict = {}
+        if self.mode:
+            extra["autonomyMode"] = self.mode
+        if self.attachments:
+            extra["attachments"] = list(self.attachments)
         if self.conversation_id:
-            return chat_frame(message, conversation_id=self.conversation_id)
+            return chat_frame(message, conversation_id=self.conversation_id, **extra)
         if not self._started:
-            return chat_frame(message, start_new=True)
-        return chat_frame(message)
+            return chat_frame(message, start_new=True, **extra)
+        return chat_frame(message, **extra)
 
     def _announce(self) -> None:
         conversation_id = self.conversation_id
