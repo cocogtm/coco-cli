@@ -166,3 +166,11 @@ def test_approval_renderer_never_prints_the_canary(preview) -> None:
     frame = {"type": "approval_needed", "toolName": "api_call", "description": "d",
              "payload": {"type": "api_call", "full_arguments_preview": preview}}
     assert "CANARY" not in "\n".join(cards._approval_lines(frame))
+
+
+def test_long_backslash_run_is_inspected_in_linear_time():
+    import time
+
+    start = time.perf_counter()
+    redact_approval("\\" * 200_000 + "x")
+    assert time.perf_counter() - start < 1.0

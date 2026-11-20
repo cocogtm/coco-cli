@@ -90,7 +90,7 @@ _GUARD_KEY = re.compile(  # left boundary keeps statuscode / exit_code / country
     r"|token|secret|password|authorization|cookie|bearer)[\"']*\s*+[=:]\s*+"
 )
 _GUARD_OPEN = re.compile(r"[\"']?$")  # the key's value starts on the next line
-_UNICODE_ESCAPE = re.compile(r"\\+u([0-9a-fA-F]{4})")
+_UNICODE_ESCAPE = re.compile(r"(?<!\\)\\+u([0-9a-fA-F]{4})")  # anchored at a run start: linear
 _GUARD_MARK = "[redacted: line contains a credential field]"
 
 
