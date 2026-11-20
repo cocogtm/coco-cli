@@ -13,6 +13,7 @@ from coco.authapi import AccessToken, ApiError, ApiTimeout, AuthError, InvalidGr
 from coco.config import Exit
 from coco.output import err, notice, out
 from coco.ws_client import (
+    BOOTSTRAP_CARDS,
     AuthRejected,
     AuthUnavailable,
     LoginRevoked,
@@ -48,8 +49,6 @@ class _PromptEnded(Exception):
 
 _DRAIN = 2  # seconds to wait for a cancel to be answered
 
-# the server pushes these at connect, with no conversationId: never the answer to a chat
-_BOOTSTRAP_CARDS = frozenset({"meta_review", "belief_review"})
 _INTERRUPTED = "request interrupted; resend"
 _PARTLY_RAN = "request interrupted; it may have partly run - check before resending"
 _SIDE_EFFECT_KINDS = frozenset({"autonomous_action", "artifact_ready"})
@@ -685,7 +684,7 @@ class Repl:
 
     def _bootstrap_notice(self, frame: dict) -> bool:
         kind = frame.get("type")
-        if not (isinstance(kind, str) and kind in _BOOTSTRAP_CARDS and not frame.get("conversationId")):
+        if not (isinstance(kind, str) and kind in BOOTSTRAP_CARDS and not frame.get("conversationId")):
             return False
         out(f"{kind}: review in the web app: {self._card_url(frame)}")
         return True

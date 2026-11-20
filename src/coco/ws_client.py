@@ -53,6 +53,8 @@ class _NoRedirectConnect(ws_connect):
         return exc
 
 
+# the server pushes these at connect, with no conversationId: never the answer to a chat
+BOOTSTRAP_CARDS = frozenset({"meta_review", "belief_review"})
 CLOSE_TIMEOUT = 2  # seconds any close or drain may wait on a peer
 _REVOKED_REASON = "CLI login revoked"
 _UNAVAILABLE_REASON = "auth check unavailable"
@@ -221,7 +223,8 @@ class WsClient:
                     frame = await self.recv()
                     if frame.get("type") == "session":
                         return
-                    self.early.append(frame)
+                    if frame.get("type") in BOOTSTRAP_CARDS:  # only what repl announces; the rest is dropped
+                        self.early.append(frame)
         except (AuthRejected, TokenExpired, AuthUnavailable):
             await self.close()
             raise

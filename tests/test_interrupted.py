@@ -951,3 +951,24 @@ def test_chat_after_a_cancel_in_the_same_conversation_ignores_the_late_complete(
     assert repl.conversation_id == "C1"
     chats = [(i, f.get("conversationId")) for i, c in enumerate(fake_ws.conns) for f in c["frames"] if f["type"] == "chat"]
     assert chats == [(0, "C1"), (1, "C1")]  # B on a fresh socket, same conversation
+
+
+def test_frames_before_session_retain_only_bootstrap_cards(fake_ws, fake_api, cfg_home) -> None:
+    async def on_session(ws, _frame: dict) -> None:
+        for n in range(50):
+            await ws.send(json.dumps({"type": "token", "content": "x" * 100, "seq": n}))
+        await ws.send(json.dumps({"type": "meta_review", "cardId": "P1"}))
+        await ws.send(json.dumps({"type": "session", "token": "S1"}))
+
+    fake_ws.on_session = on_session
+    save(fake_ws.url, {"refreshToken": "coco_cli_RT"})
+    client = WsClient(fake_ws.url, AccessToken(fake_api.url, "coco_cli_RT"))
+
+    async def go():
+        try:
+            await client.connect()
+            return list(client.early)
+        finally:
+            await client.close()
+
+    assert [f["type"] for f in asyncio.run(go())] == ["meta_review"]
