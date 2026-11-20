@@ -534,7 +534,14 @@ class Repl:
         except asyncio.CancelledError:
             raise
         except TimeoutError:
-            return await self._mid_turn_close(WsClosed("cancel not answered"))
+            try:
+                answered = await self._read_until_end(buffered_only=True)  # an answer that landed first is kept
+            except Exception:  # noqa: BLE001 - the interrupted path below reports it
+                answered = False
+            if not answered:
+                return await self._mid_turn_close(WsClosed("cancel not answered"))
+            self._resume = None
+            await self._drop()  # the stalled socket is not reused
         except AuthRejected as exc:
             if isinstance(exc, LoginRevoked):
                 return await self._mid_turn_close(exc)

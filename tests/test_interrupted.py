@@ -1001,3 +1001,36 @@ def test_revoke_while_the_card_closed_cue_waits_exits_auth_without_input(
     assert repl._finish(Exit.AUTH) == Exit.AUTH
     assert "coco login" in capsys.readouterr().err
     assert load(fake_ws.url) is None
+
+
+def test_complete_buffered_while_the_cancel_write_stalls_is_printed_not_lost(
+    fake_ws, fake_api, cfg_home, capsys, monkeypatch
+) -> None:
+    monkeypatch.setattr(repl_mod, "_DRAIN", 0.6)
+
+    async def on_chat(ws, _frame: dict) -> None:
+        await ws.send(json.dumps({"type": "token", "content": "hi ", "seq": 1}))
+        await asyncio.sleep(0.3)
+        await ws.send(json.dumps({"type": "complete", "conversationId": "C1", "message": "the answer", "seq": 2}))
+
+    fake_ws.on_chat = on_chat
+    save(fake_ws.url, {"refreshToken": "coco_cli_RT"})
+    repl = _repl(fake_ws, fake_api)
+
+    async def go():
+        try:
+            await _wait_buffered(repl)()
+
+            async def stalled(_frame):
+                await asyncio.sleep(3600)
+
+            repl._client.send = stalled
+            return await asyncio.wait_for(repl._on_cancel(), 3)
+        finally:
+            await repl._drop()
+
+    assert asyncio.run(go()) is None
+    captured = capsys.readouterr()
+    assert repl.conversation_id == "C1"
+    assert _INTERRUPTED not in captured.err
+    assert "web: " in captured.out  # the complete was processed
