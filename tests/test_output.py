@@ -33,3 +33,12 @@ def test_redact_approval_quoted_secret_keys_in_prose() -> None:
 def test_redact_approval_quoted_keys_and_url_code_in_prose() -> None:
     got = redact_approval('Body: {"password":"hunter2"} then /cb?code=abc123&state=s')
     assert "hunter2" not in got and "abc123" not in got and "state=s" in got
+
+
+def test_redact_approval_bare_code_keys_only() -> None:
+    got = redact_approval(
+        {"code": "abc", "auth_code": "a", "codeVerifier": "v", "statusCode": 200,
+         "exit_code": 1, "errorCode": "E", "country_code": "DE"}
+    )
+    assert got == {"code": "[redacted]", "auth_code": "[redacted]", "codeVerifier": "[redacted]",
+                   "statusCode": 200, "exit_code": 1, "errorCode": "E", "country_code": "DE"}

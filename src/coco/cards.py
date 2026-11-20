@@ -10,8 +10,8 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, field
 
+from coco.output import err, redact_approval
 from coco.output import out as _out
-from coco.output import redact_approval
 from coco.ws_client import (
     approval_response_frame,
     choice_response_frame,
@@ -92,12 +92,23 @@ def _r(value: object) -> str:
     return _s(redact_approval(_s(value)))
 
 
+def _index(answer: str, low: int, high: int) -> int | None:
+    """A menu number, or None; the length cap keeps int() clear of the digit-limit ValueError."""
+    if answer.isdecimal() and len(answer) <= 9 and low <= int(answer) <= high:
+        return int(answer)
+    return None
+
+
 def _read(ask, prompt: str) -> str:
     try:
         line = ask(prompt)
     except (EOFError, KeyboardInterrupt):
         raise Abort from None
-    return line.strip() if isinstance(line, str) else ""
+    text = line.strip() if isinstance(line, str) else ""
+    if text == "/quit":  # never an answer: cancel the turn, exit from the > prompt
+        err("(turn cancelled; type /quit at the > prompt to exit)")
+        raise Abort
+    return text
 
 
 def reject_all(prompt: str) -> str:
@@ -181,8 +192,8 @@ def _clarify(frame: dict, ask) -> dict:
         answer = _read(ask, "answer (/skip to decline): ")
         if answer == "/skip":
             return approval_response_frame(tid, False)
-        if answer.isdecimal() and 1 <= int(answer) <= len(options):
-            answer = options[int(answer) - 1]
+        if (picked := _index(answer, 1, len(options))) is not None:
+            answer = options[picked - 1]
         if answer:
             return approval_response_frame(tid, True, answer)
 
@@ -314,8 +325,8 @@ def _nonempty(ask, prompt: str) -> str:
 def _number(ask, prompt: str, low: int, high: int) -> int:
     while True:
         answer = _read(ask, prompt)
-        if answer.isdecimal() and low <= int(answer) <= high:
-            return int(answer)
+        if (picked := _index(answer, low, high)) is not None:
+            return picked
 
 
 def _ids(*values: object) -> bool:
