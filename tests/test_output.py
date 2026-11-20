@@ -67,3 +67,23 @@ def test_approval_preview_redacts_text_form_code() -> None:
                          "full_arguments_preview": 'POST /token\nBody: {"code":"SECRETX"}\ncode=SECRETX&statusCode=200'}}
     shown = "\n".join(cards._approval_lines(frame))
     assert "SECRETX" not in shown and "statusCode=200" in shown
+
+
+def test_approval_preview_redacts_url_comma_and_escaped_json_codes() -> None:
+    from coco import cards
+
+    for preview in (
+        "GET /cb?code=,EXAMPLE&state=s",
+        'Body: "{\\"code\\":\\"abc123\\"}"',
+        'Body: {\\\\\\"code\\\\\\":\\\\\\"abc123\\\\\\"}',
+        "Body: {'code': 'abc123'} code:abc123",
+    ):
+        frame = {"type": "approval_needed", "toolName": "api_call", "description": "d",
+                 "payload": {"type": "api_call", "full_arguments_preview": preview}}
+        shown = "\n".join(cards._approval_lines(frame))
+        assert "EXAMPLE" not in shown and "abc123" not in shown, preview
+    keep = {"type": "approval_needed", "toolName": "api_call", "description": "d",
+            "payload": {"type": "api_call", "full_arguments_preview":
+                        '{\\"statusCode\\":200} errorCode=E1 country_code=US'}}
+    assert "statusCode" in "\n".join(cards._approval_lines(keep))
+    assert "errorCode=E1 country_code=US" in "\n".join(cards._approval_lines(keep))

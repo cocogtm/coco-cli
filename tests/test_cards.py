@@ -325,6 +325,7 @@ def test_zero_padded_menu_number_selects_the_option() -> None:
     assert cards._index("0" * 50 + "2", 1, 3) == 2
     assert cards._index("0" * 20, 1, 3) is None  # all zeros is 0: out of range
     assert cards._index("9" * 5000, 1, 3) is None
+    assert cards._index("０００００００００１", 1, 3) == 1  # full-width digits, zero padded
     lines = iter(["0000000002"])
     assert cards._number(lambda _p: next(lines), "n: ", 1, 3) == 2
 
@@ -334,7 +335,14 @@ def test_repl_commands_at_a_text_question_cancel_the_turn_never_answer(drive, ca
     card = {"type": "text_question", "cardId": "K2", "question": {"id": "Q2", "ask": "Why?"}}
     _c, frames, _p, _s = drive([card], [cmd])
     assert [f["type"] for f in frames if f["type"] != "chat"] == ["cancel"]
-    assert f"(turn cancelled; type {cmd} at the > prompt)" in capsys.readouterr().err
+    assert f"(turn cancelled; type {cmd.split()[0]} at the > prompt)" in capsys.readouterr().err
+
+
+def test_command_hint_never_echoes_arguments(drive, capsys) -> None:
+    card = {"type": "text_question", "cardId": "K2", "question": {"id": "Q2", "ask": "Why?"}}
+    drive([card], ["/open /cb?code=EXAMPLE"])
+    err = capsys.readouterr().err
+    assert "/open" in err and "EXAMPLE" not in err
 
 
 def test_skip_still_declines_a_clarification() -> None:

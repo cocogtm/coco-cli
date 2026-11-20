@@ -94,13 +94,14 @@ def _r(value: object) -> str:
 
 
 def _index(answer: str, low: int, high: int) -> int | None:
-    """A menu number, or None; the length cap keeps int() clear of the digit-limit ValueError."""
+    """A menu number, or None; an over-long digit run raises ValueError, which also re-prompts."""
     if not answer.isdecimal():
         return None
-    digits = answer.lstrip("0") or "0"  # zero-padded numbers still select; the cap follows the strip
-    if len(digits) <= 9 and low <= int(digits) <= high:
-        return int(digits)
-    return None
+    try:
+        n = int(answer)
+    except ValueError:
+        return None
+    return n if low <= n <= high else None
 
 
 def _read(ask, prompt: str) -> str:
@@ -113,7 +114,7 @@ def _read(ask, prompt: str) -> str:
         err("(turn cancelled; type /quit at the > prompt to exit)")
         raise Abort
     if text.split(" ", 1)[0] in _REPL_COMMANDS:  # a REPL command is never an answer either
-        err(f"(turn cancelled; type {_clip(text, 40)} at the > prompt)")
+        err(f"(turn cancelled; type {text.split(" ", 1)[0]} at the > prompt)")
         raise Abort
     return text
 
