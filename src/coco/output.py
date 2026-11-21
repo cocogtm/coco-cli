@@ -57,33 +57,38 @@ def _credential_name(name: object) -> bool:
     return isinstance(name, str) and bool(_KEY.search(name) or _KEY_EXACT.match(name))
 
 
-_JSON_LABEL = re.compile(r"^[ \t]*[\w-]+:", re.MULTILINE)  # `Body:`; the JSON may start lines below
-_BLANKS = re.compile(r"\s*")  # one linear pass over spaces, tabs, CR, LF: blank-line runs included
+_JSON_START = re.compile(r"[{\[]")
 _JSON = json.JSONDecoder()
 _MAX_BAD_JSON = 64  # a failed decode may scan to the end of the text: bound the retries, then fail closed
+_PLAIN_NAME = re.compile(r"[\w.-]{1,64}")
 
 
-def _redact_labelled_json(text: str) -> str:
-    """Decode the whole JSON value after a `Label:` (it may be pretty-printed over many lines) and mask it."""
-    parts, pos, bad = [], 0, 0
-    while (m := _JSON_LABEL.search(text, pos)) is not None:
-        start = _BLANKS.match(text, m.end()).end()
-        if text[start : start + 1] not in ("{", "["):
-            parts.append(text[pos : m.end()])
-            pos = m.end()
-            continue
+def _redact_json(text: str) -> str:
+    """Find JSON anywhere in the text (any label or none), decode it whole and mask credentials. A start
+    that never decodes (truncated body) is cut to the end when the rest names a credential."""
+    parts, pos, scan, bad, clean_tail = [], 0, 0, 0, False
+    while (m := _JSON_START.search(text, scan)) is not None:
+        start = m.start()
         try:
             value, end = _JSON.raw_decode(text, start)
         except (ValueError, RecursionError):
+            if not clean_tail:  # a clean tail makes every later (shorter) tail clean: look once
+                view = _guard_view(text[start:])
+                if view is None or _GUARD_NAME.search(view):
+                    parts.append(text[pos:start])
+                    return "".join(parts) + _GUARD_MARK
+                clean_tail = True
             bad += 1
             if bad > _MAX_BAD_JSON:
                 return _GUARD_MARK
-            parts.append(text[pos : m.end()])
-            pos = m.end()
+            scan = start + 1
             continue
-        shape = {"indent": 2} if "\n" in text[m.end() : end] else {}  # a pretty-printed value stays line-per-field
-        parts.append(text[pos : m.end()] + text[m.end() : start] + json.dumps(redact_approval(value), **shape))
-        pos = end
+        masked = redact_approval(value)
+        if masked != value:
+            shape = {"indent": 2} if "\n" in text[start:end] else {}  # a pretty-printed value stays line-per-field
+            parts.append(text[pos:start] + json.dumps(masked, ensure_ascii=False, **shape))
+            pos = end
+        scan = end
     return "".join(parts) + text[pos:]
 
 
@@ -98,14 +103,17 @@ def redact_approval(value):
             for key, item in value.items()
         }
     if isinstance(value, list):
-        return [redact_approval(item) for item in value]
+        pair = (  # a [name, value] pair: the name's value follows it
+            len(value) > 1 and isinstance(value[0], str) and _PLAIN_NAME.fullmatch(value[0]) and _credential_name(value[0])
+        )
+        return [value[0]] + ["[redacted]"] * (len(value) - 1) if pair else [redact_approval(item) for item in value]
     if isinstance(value, str):
         if value.lstrip()[:1] in ("{", "["):
             try:
                 return json.dumps(redact_approval(json.loads(value)), indent=2)
             except ValueError:
                 pass
-        orig = _redact_labelled_json(value)
+        orig = _redact_json(value)
         text = _HEADER.sub(lambda m: f"{m.group(1)}: [redacted]" + _newlines(m), orig)
         text = _VALUE.sub(lambda m: f"{m.group(1)}=[redacted]" + _newlines(m), text)
         text = _SECRET_ASSIGN.sub(lambda m: f"{m.group(1)}=[redacted]" + _newlines(m), text)
@@ -121,11 +129,13 @@ def _newlines(m: re.Match) -> str:
     return "\n" * m.group(0).count("\n")
 
 
-_GUARD_KEY = re.compile(  # left boundary keeps statuscode / exit_code / country_code / zipcode
-    r"(?<![a-z0-9_])(?:code|auth_code|authorization_code|code_verifier|codeverifier|verifier"
+_GUARD_NAMES = (
+    r"(?:code|auth_code|authorization_code|code_verifier|codeverifier|verifier"
     r"|api[_-]?key|access[_-]?token|refresh[_-]?token|session[_-]?token|client[_-]?secret"
-    r"|token|secret|password|authorization|cookie|bearer)[\"']*\s*+[=:]\s*+"
+    r"|token|secret|password|authorization|cookie|bearer)"
 )
+_GUARD_KEY = re.compile(rf"(?<![a-z0-9_]){_GUARD_NAMES}[\"']*\s*+[=:]\s*+")  # left boundary keeps statuscode / zipcode
+_GUARD_NAME = re.compile(rf"(?<![a-z0-9_]){_GUARD_NAMES}(?![a-z0-9_])")  # a bare name, for truncated JSON
 _GUARD_OPEN = re.compile(r"[\"']?$")  # the key's value starts on the next line
 _UNICODE_ESCAPE = re.compile(r"(?<!\\)\\+u([0-9a-fA-F]{4})")  # anchored at a run start: linear
 _GUARD_MARK = "[redacted: line contains a credential field]"

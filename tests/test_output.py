@@ -135,9 +135,9 @@ def test_redact_approval_guard_leaves_non_credential_lines(line) -> None:
 def test_redact_approval_guards_a_value_on_the_next_line(opener) -> None:
     shown = redact_approval(f'Body: {{\n  {opener}\n  "EXAMPLE"\n}}\nafter')
     mark = "[redacted: line contains a credential field]"
-    head, *inner, tail, last = shown.split("\n")
-    assert (head, tail, last) == ("Body: {", "}", "after")
-    assert inner and all(line.strip() == mark for line in inner)  # whole-line marker, not a stray "[redacted"
+    # truncated/invalid JSON naming a credential: cut from the `{` to the end (decision #7 over-redaction;
+    # was line-granular with `}` and `after` kept)
+    assert shown == f"Body: {mark}"
 
 
 def test_redact_approval_masks_a_named_form_entry() -> None:
@@ -276,3 +276,23 @@ def test_many_malformed_labelled_rows_fail_closed_in_bounded_time() -> None:
     shown = redact_approval('k: {"a": 1,\n' * 20_000)
     assert time.monotonic() - start < 10
     assert shown == "[redacted: line contains a credential field]"
+
+
+_R3_REPROS = [
+    'Request body:\n\n[\n  {"name": "refresh_token",\n   "value": "SECRETX"}\n]',  # multiword label + blank line
+    'Body: {"items": [{"name": "refresh_token", "value": "SECRETX"}',  # truncated, never closes
+    'Body: [["refresh_token", "SECRETX"]]',  # array pair
+    'we will send {"password": "SECRETX"} to the server',  # JSON in prose, no label
+    'x [["a", 1], [["code_verifier", "SECRETX"]]]',  # nested array of pairs
+    'Request body\n{"refresh_token":\n"SECRETX"',  # truncated, key and value on separate lines
+]
+
+
+@pytest.mark.parametrize("text", _R3_REPROS)
+def test_json_anywhere_and_truncated_json_never_show_a_credential(text) -> None:
+    assert "SECRETX" not in redact_approval(text)
+
+
+def test_clean_json_stays_readable() -> None:
+    for text in ('Body: {"statusCode": 200, "items": [1, 2], "note": "héllo"}', 'see [1, 2] and {"a": {"b": [true]}}', 'a [b'):
+        assert redact_approval(text) == text
