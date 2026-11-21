@@ -4,16 +4,20 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import threading
 import time
 
 from test_interrupted import _until
+from test_pty import _Session as _PtySession
+from test_pty import one_origin  # noqa: F401 - a fixture
 
 from coco import repl as repl_mod
 from coco.authapi import AccessToken
 from coco.config import Exit
 from coco.creds import load, save
 from coco.repl import Repl
+from coco.ws_client import WsClient
 
 _REVOKED = "CLI login revoked"
 _COMPLETE = {"type": "complete", "conversationId": "C1", "message": "answer", "seq": 1}
@@ -63,6 +67,10 @@ class _Session:
     def finish(self) -> None:
         self.release.set()
         self.thread.join(5)
+
+
+def _refreshes(fake_api) -> int:
+    return len([r for r in fake_api.requests if r["path"] == "/api/auth/cli/refresh"])
 
 
 def _frames(fake_ws, kind: str) -> list:
@@ -136,6 +144,7 @@ def test_token_expired_while_idle_reconnects_and_the_next_line_goes_on_the_new_s
         while len(fake_ws.conns) < 2 and time.monotonic() < deadline:
             time.sleep(0.01)
         assert len(fake_ws.conns) == 2  # reconnected without a line typed
+        assert _refreshes(fake_api) == 2  # the first token, then the refresh behind the 4401
         assert box[0].thread.is_alive()  # still at the prompt
         box[0].release.set()  # the user now types
         box[0].thread.join(10)
@@ -203,3 +212,89 @@ def test_an_immediate_repeat_token_expired_while_idle_still_exits_auth(
         box[0].finish()
     assert box[0].code == [Exit.AUTH]
     assert len(fake_ws.conns) == 2
+
+
+def test_token_expired_at_a_card_prompt_is_handled_before_the_card_is_answered(
+    fake_ws, fake_api, cfg_home, capsys
+) -> None:
+    """The dead card is not waited on: the close ends the turn at once, the late line answers nothing."""
+    box: list[_Session] = []
+
+    async def on_chat(ws, _frame: dict) -> None:
+        if len(_frames(fake_ws, "chat")) == 1:
+            await ws.send(json.dumps(_CARD))
+            await _until(box[0].prompting.is_set)
+            await ws.close(4401, "Token expired")
+        else:
+            await ws.send(json.dumps(_COMPLETE))
+
+    fake_ws.on_chat = on_chat
+    box.append(_Session(fake_ws, fake_api, blocked_prefix="approve?", lines_after=["next", "/quit"]))
+    box[0].start()
+    try:
+        deadline = time.monotonic() + _BOUND
+        seen = ""
+        while "request interrupted" not in seen and time.monotonic() < deadline:
+            time.sleep(0.01)
+            seen += capsys.readouterr().err
+        assert "request interrupted" in seen  # while the card prompt is still blocked
+        assert box[0].thread.is_alive() and not box[0].code
+        box[0].release.set()
+        box[0].thread.join(10)
+    finally:
+        box[0].finish()
+    assert box[0].code == [Exit.OK]
+    assert _frames(fake_ws, "approval_response") == []  # the late line answered no card
+    assert [f["message"] for f in fake_ws.conns[1]["frames"] if f.get("type") == "chat"] == ["next"]
+    assert _refreshes(fake_api) == 2  # the expiry's refresh, then the new socket
+
+
+def test_gone_fires_when_the_close_frame_is_parsed_not_when_the_transport_ends(
+    fake_ws, fake_api, cfg_home
+) -> None:
+    async def on_chat(ws, _frame: dict) -> None:
+        await ws.close(4401, _REVOKED)
+
+    fake_ws.on_chat = on_chat
+
+    async def go():
+        client = WsClient(fake_ws.url, AccessToken(fake_api.url, "coco_cli_RT"))
+        await client.connect()
+        loop = asyncio.get_running_loop()
+        lost = client._ws.connection_lost
+        client._ws.connection_lost = lambda exc: loop.call_later(1.0, lost, exc)  # a slow transport shutdown
+        try:
+            await client.send({"type": "chat", "message": "hi"})
+            await asyncio.wait_for(client.gone.wait(), 0.5)
+            return client.first_close
+        finally:
+            await client.close()
+
+    assert asyncio.run(go()) == (4401, _REVOKED)
+
+
+def test_revoke_at_an_idle_prompt_ends_the_whole_process_in_time(
+    fake_ws, fake_api, one_origin, cfg_home  # noqa: F811
+) -> None:
+    """Real process on a pty: close -> exit status AUTH and the credentials gone, inside the bound."""
+    async def on_chat(ws, _frame: dict) -> None:
+        await ws.send(json.dumps(_COMPLETE))
+
+    fake_ws.on_chat = on_chat
+    save(one_origin, {"refreshToken": "coco_cli_RT"})
+    session = _PtySession(one_origin)
+    try:
+        session.wait_for(b"> ")
+        os.write(session.fd, b"hello\n")
+        session.wait_for(b"web: ")  # the turn is over
+        while session.output.rfind(b"> ") < session.output.find(b"web: "):
+            assert session.read(), session.output  # the prompt is drawn again
+        closed_at = time.monotonic()
+        fake_ws.close_all(4401, _REVOKED)
+        code = session.finish()
+        elapsed = time.monotonic() - closed_at
+    finally:
+        os.close(session.fd)
+    assert code == Exit.AUTH, session.output
+    assert elapsed <= 2.5
+    assert load(one_origin) is None

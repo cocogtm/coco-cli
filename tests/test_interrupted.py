@@ -654,7 +654,8 @@ def test_reader_never_blocks_on_a_burst_and_a_replaced_client_leaves_no_reader(
             await _until(lambda: old.closed)
             await repl._open()  # replaces the closed client
             assert repl._client is not old
-            return reader.done()
+            # the replacement closed the old client: reader gone and nothing left to read from it
+            return reader.done() and old._pump_task is None and old._inbox.empty()
         finally:
             await repl._drop()
 
