@@ -250,3 +250,15 @@ def test_empty_lists_say_so_in_plain_mode_and_stay_empty_in_json(fake_api, cfg_h
     assert capsys.readouterr().out == "No strategies.\n"
     assert main(["strategies", "list", "--json", "--app", app]) == 0
     assert json.loads(capsys.readouterr().out) == []
+
+
+def test_empty_tasks_and_chats_say_so_in_plain_mode_and_stay_empty_in_json(fake_api, cfg_home, capsys) -> None:
+    app = fake_api.url
+    _sign_in(app)
+    fake_api.handlers["/api/tasks"] = lambda _req: (200, {"tasks": []})
+    fake_api.handlers["/api/conversations"] = lambda _req: (200, {"conversations": []})
+    for cmd, text in (("tasks", "No tasks.\n"), ("chats", "No chats.\n")):
+        assert main([cmd, "list", "--app", app]) == 0
+        assert capsys.readouterr().out == text
+        assert main([cmd, "list", "--json", "--app", app]) == 0
+        assert json.loads(capsys.readouterr().out) in ([], {"tasks": []}, {"conversations": []})

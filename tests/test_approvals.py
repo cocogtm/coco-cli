@@ -284,6 +284,9 @@ def test_failed_send_leaves_card_unanswered(cfg_home) -> None:
         gone = asyncio.Event()
         first_close = None
 
+        def close_error(self):
+            return None
+
         async def send(self, _frame: dict) -> None:
             raise WsClosed("gone")
 
@@ -352,6 +355,9 @@ def test_batch_replay_reasks_unsent_members(cfg_home) -> None:
     class Stub:
         fail = True
         first_close = None
+
+        def close_error(self):
+            return None
 
         @property
         def gone(self) -> asyncio.Event:  # a loop per card here: a fresh event each time

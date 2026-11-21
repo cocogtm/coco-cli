@@ -57,14 +57,24 @@ def _credential_name(name: object) -> bool:
     return isinstance(name, str) and bool(_KEY.search(name) or _KEY_EXACT.match(name))
 
 
-_JSON_LINE = re.compile(r"^(\s*[\w-]+:\s*)([{\[].*)$", re.MULTILINE)  # `Body: {...}`: a label before serialized JSON
+_JSON_LABEL = re.compile(r"^[ \t]*[\w-]+:[ \t]*(?=[{\[])", re.MULTILINE)  # `Body: {...}`; horizontal blanks only: linear
+_JSON = json.JSONDecoder()
 
 
-def _redact_json_line(m: re.Match) -> str:
-    try:
-        return m.group(1) + json.dumps(redact_approval(json.loads(m.group(2))))
-    except ValueError:
-        return m.group(0)
+def _redact_labelled_json(text: str) -> str:
+    """Decode the whole JSON value after a `Label:` (it may be pretty-printed over many lines) and mask it."""
+    parts, pos = [], 0
+    while (m := _JSON_LABEL.search(text, pos)) is not None:
+        try:
+            value, end = _JSON.raw_decode(text, m.end())
+        except (ValueError, RecursionError):
+            parts.append(text[pos : m.end()])
+            pos = m.end()
+            continue
+        shape = {"indent": 2} if "\n" in text[m.end() : end] else {}  # a pretty-printed value stays line-per-field
+        parts.append(text[pos : m.end()] + json.dumps(redact_approval(value), **shape))
+        pos = end
+    return "".join(parts) + text[pos:]
 
 
 def redact_approval(value):
@@ -85,14 +95,20 @@ def redact_approval(value):
                 return json.dumps(redact_approval(json.loads(value)), indent=2)
             except ValueError:
                 pass
-        text = _JSON_LINE.sub(_redact_json_line, value)
-        text = _HEADER.sub(lambda m: f"{m.group(1)}: [redacted]", text)
-        text = _VALUE.sub(lambda m: f"{m.group(1)}=[redacted]", text)
-        text = _SECRET_ASSIGN.sub(lambda m: f"{m.group(1)}=[redacted]", text)
+        orig = _redact_labelled_json(value)
+        text = _HEADER.sub(lambda m: f"{m.group(1)}: [redacted]" + _newlines(m), orig)
+        text = _VALUE.sub(lambda m: f"{m.group(1)}=[redacted]" + _newlines(m), text)
+        text = _SECRET_ASSIGN.sub(lambda m: f"{m.group(1)}=[redacted]" + _newlines(m), text)
         text = _CLI_TOKEN.sub("[redacted]", text)
         text = _CODE_ASSIGN.sub(lambda m: f"{m.group(1)}[redacted]", text)
-        return _guard_lines(_COOKIE.sub(lambda m: f"{m.group(1)}=[redacted]", text))
+        text = _COOKIE.sub(lambda m: f"{m.group(1)}=[redacted]" + _newlines(m), text)
+        return _guard_lines(orig, text)
     return value
+
+
+def _newlines(m: re.Match) -> str:
+    """Keep the physical line count: the guard reads the original and the masked text side by side."""
+    return "\n" * m.group(0).count("\n")
 
 
 _GUARD_KEY = re.compile(  # left boundary keeps statuscode / exit_code / country_code / zipcode
@@ -122,6 +138,7 @@ def _guard_view(line: str) -> str | None:
 
 _PART_NAME = re.compile(r"content-disposition[^\n]*?\bname\s*=\s*[\"']?([^\"';\s]+)", re.IGNORECASE)
 _PART_HEADER = re.compile(r"[a-z-]+:", re.IGNORECASE)
+_PART_START = re.compile(r"\s*content-disposition\s*:", re.IGNORECASE)
 
 
 def _secret_part(view: str) -> bool:
@@ -130,38 +147,64 @@ def _secret_part(view: str) -> bool:
     return m is not None and (_credential_name(m.group(1)) or _GUARD_KEY.search(m.group(1) + "=") is not None)
 
 
-def _guard_lines(text: str) -> str:
-    """Fail closed: a line still showing a credential key after the targeted redactors is dropped whole,
-    and so is the next line when the key's value continues there. A backslash-newline continuation is
-    joined first, and a multipart part named for a credential loses its body."""
-    physical = text.split("\n")
+def _groups(physical: list[str]) -> list[tuple[int, int]]:
+    """[start, end) physical-line ranges: a backslash-newline continuation or a folded
+    Content-Disposition header (continuation lines start with a blank) is one logical line."""
+    spans, i = [], 0
+    while i < len(physical):
+        end, fold = i + 1, _PART_START.match(physical[i]) is not None
+        while end < len(physical) and (
+            physical[end - 1].rstrip("\r").endswith("\\") or (fold and physical[end][:1] in (" ", "\t"))
+        ):
+            end += 1
+        spans.append((i, end))
+        i = end
+    return spans
+
+
+def _join(group: list[str]) -> str:
+    return "".join(g.rstrip("\r") if k < len(group) - 1 else g for k, g in enumerate(group))
+
+
+def _guard_lines(original: str, text: str) -> str:
+    """Fail closed: a logical line showing a credential key after the targeted redactors, or one that
+    showed it BEFORE them (original), is dropped whole, and so is the next line when the key's value
+    continues there. Every physical line and the joined logical line are inspected, in both texts.
+    A multipart part named for a credential loses its body up to the declared boundary line."""
+    before, physical = original.split("\n"), text.split("\n")
+    if len(before) != len(physical):
+        return _GUARD_MARK
     lines = []
     carry = False
     part = None  # None | "head" (in a secret part's headers) | "body"
-    i = 0
-    while i < len(physical):
-        group = [physical[i]]
-        while group[-1].rstrip("\r").endswith("\\") and i + len(group) < len(physical):
-            group.append(physical[i + len(group)])
-        i += len(group)
-        line = "".join(g.rstrip("\r") if k < len(group) - 1 else g for k, g in enumerate(group))
-        view = _guard_view(line)
-        hit = None if view is None else list(_GUARD_KEY.finditer(view))
-        in_part = part == "body" and line.strip() and not line.startswith("--")
+    boundary = None  # the `--<boundary>` line that opened the first part
+    for start, end in _groups(physical):
+        group = physical[start:end]
+        line = _join(group)
+        views = [_guard_view(piece) for piece in (*before[start:end], _join(before[start:end]), *group, line)]
+        hits = [h for v in views if v is not None for h in _GUARD_KEY.finditer(v)]
+        view = views[-1]
+        filled = any(g.strip() for g in (*before[start:end], *group))  # blank only if blank in both texts
+        if boundary is None and start and _PART_START.match(line) and physical[start - 1].startswith("--"):
+            boundary = physical[start - 1].rstrip("\r")
+        is_boundary = boundary is not None and line.rstrip("\r") in (boundary, boundary + "--")
+        in_part = part == "body" and filled and not is_boundary
         if part == "head" and not line.strip():
             part = "body"
         elif part == "head" and not _PART_HEADER.match(line):
             part, in_part = "body", True
-        elif part and line.startswith("--"):
+        elif part and is_boundary:
             part = None
         if view is not None and _secret_part(view):
             part = "head"
-        if view is None or hit or in_part or (carry and line.strip()):
+        if None in views or hits or in_part or (carry and filled):
             mark = line[: len(line) - len(line.lstrip())] + _GUARD_MARK
-            carry = view is None or any(_GUARD_OPEN.match(view[h.end():]) for h in hit or ())
+            carry = None in views or any(
+                _GUARD_OPEN.match(v[h.end():]) for v in views if v is not None for h in _GUARD_KEY.finditer(v)
+            )
             lines.append(mark)
         else:
-            if line.strip():
+            if filled:
                 carry = False
             lines.extend(group)
     return "\n".join(lines)

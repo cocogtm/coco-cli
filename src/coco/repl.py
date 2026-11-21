@@ -215,6 +215,9 @@ class Repl:
                         raise _Stop(await self._revoked())
                     raise LoginRevoked()
                 if fut.done():
+                    found = None if idle else client.close_error()
+                    if found is not None:
+                        raise found  # a recorded expiry/1011 close beats a completed card read: no answer on a dead socket
                     break
                 found = client.close_error()
                 if found is None:  # a plain drop: the next turn reconnects, as before
@@ -306,6 +309,9 @@ class Repl:
                             code = status
                             break
                         line = runner.run(self._prompt())
+                        self._absorb(self._client)  # a revoke recorded after the watcher's last look
+                        if self._revoked_seen:
+                            raise _Stop(runner.run(self._revoked()))
                     except _Stop as stop:
                         code = stop.code
                         break

@@ -131,7 +131,7 @@ def test_redact_approval_guard_leaves_non_credential_lines(line) -> None:
     assert redact_approval(line) == line
 
 
-@pytest.mark.parametrize("opener", ['"code":', "code=", "token:", '"refresh_token": "'])
+@pytest.mark.parametrize("opener", ["code:", "code=", "token:", '"refresh_token": "'])
 def test_redact_approval_guards_a_value_on_the_next_line(opener) -> None:
     shown = redact_approval(f'Body: {{\n  {opener}\n  "EXAMPLE"\n}}\nafter')
     mark = "[redacted: line contains a credential field]"
@@ -202,3 +202,42 @@ def test_guard_carry_judges_every_assignment_on_a_line() -> None:
 def test_labelled_serialized_form_entry_is_parsed() -> None:
     shown = redact_approval('Body: {"name":"code_verifier","value":"EXAMPLE"}')
     assert shown == 'Body: {"name": "code_verifier", "value": "[redacted]"}'
+
+
+def test_labelled_pretty_printed_json_is_decoded_whole() -> None:
+    body = 'Body: {\n  "name": "code_verifier",\n  "value": "EXAMPLE"\n}\nafter'
+    shown = redact_approval(body)
+    assert "EXAMPLE" not in shown and shown.endswith("\nafter")
+    shown = redact_approval('Body: [\n  {"key": "code",\n   "body": "EXAMPLE"}\n] tail')
+    assert "EXAMPLE" not in shown and shown.endswith("tail")
+
+
+def test_labelled_json_with_blank_line_runs_is_linear_time() -> None:
+    import time
+
+    start = time.perf_counter()
+    redact_approval("\n" * 50_000 + "a")  # the old `\s*` label rescanned each blank run: ~10 s here
+    redact_approval("a: [" * 20_000)
+    assert time.perf_counter() - start < 3.0
+
+
+def test_guard_inspects_each_physical_line_and_the_joined_one() -> None:
+    assert redact_approval("C:\\dir\\\nverifier=EXAMPLE\nafter") == f"{_MARK}\nafter"  # physical line 2
+    assert "EXAMPLE" not in redact_approval("verifier=\\\nEXAMPLE\nafter")
+
+
+def test_guard_carry_uses_the_original_line_not_the_masked_one() -> None:
+    shown = redact_approval("Authorization: code=\nEXAMPLE\nafter")
+    assert "EXAMPLE" not in shown and shown.endswith("\nafter")
+
+
+def test_guard_folded_disposition_header_names_the_part() -> None:
+    body = '--b\r\nContent-Disposition: form-data;\r\n name="code"\r\n\r\nEXAMPLE\r\n--b--'
+    shown = redact_approval(body)
+    assert "EXAMPLE" not in shown and shown.endswith("--b--")
+
+
+def test_guard_dashed_secret_value_does_not_end_a_part() -> None:
+    body = '--b\r\nContent-Disposition: form-data; name="code"\r\n\r\n--EXAMPLE\r\nSECOND\r\n--b--'
+    shown = redact_approval(body)
+    assert "EXAMPLE" not in shown and "SECOND" not in shown and shown.endswith("--b--")
