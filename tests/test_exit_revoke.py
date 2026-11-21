@@ -194,3 +194,20 @@ def test_a_dropped_client_forgets_its_queue_and_keeps_its_first_close() -> None:
         assert client.first_close == (4401, _REVOKED)
 
     asyncio.run(go())
+
+
+@pytest.mark.parametrize("command", ["/new", "/open C2"])
+def test_revoke_recorded_while_forgetting_a_turn_stops_new_and_open(
+    fake_ws, fake_api, cfg_home, capsys, monkeypatch, command
+) -> None:
+    def forget_then_revoke(self, _runner) -> None:
+        self._revoked_seen = True  # the retired socket's close recorded a revoke
+
+    monkeypatch.setattr(Repl, "_forget_owed", forget_then_revoke)
+    sent = []
+    fake_ws.on_chat = lambda _ws, frame: sent.append(frame)
+    repl = _repl(fake_ws, fake_api, [command, "must not be sent"])
+    assert repl.run() == Exit.AUTH
+    captured = capsys.readouterr()
+    assert captured.err.count("coco login") == 1 and load(fake_ws.url) is None
+    assert sent == [] and "new conversation" not in captured.out and "opening" not in captured.out.lower()

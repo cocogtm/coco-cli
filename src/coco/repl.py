@@ -325,6 +325,10 @@ class Repl:
                         break
                     if text == "/new" or text.startswith("/open "):
                         self._forget_owed(runner)
+                        self._absorb(self._client)
+                        if self._revoked_seen:  # a revoke the retired socket recorded: nothing more is sent
+                            code = runner.run(self._revoked())
+                            break
                     if text == "/new":
                         self.conversation_id = None
                         self._owed = None

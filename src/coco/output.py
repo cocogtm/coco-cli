@@ -57,22 +57,32 @@ def _credential_name(name: object) -> bool:
     return isinstance(name, str) and bool(_KEY.search(name) or _KEY_EXACT.match(name))
 
 
-_JSON_LABEL = re.compile(r"^[ \t]*[\w-]+:[ \t]*(?=[{\[])", re.MULTILINE)  # `Body: {...}`; horizontal blanks only: linear
+_JSON_LABEL = re.compile(r"^[ \t]*[\w-]+:", re.MULTILINE)  # `Body:`; the JSON may start lines below
+_BLANKS = re.compile(r"\s*")  # one linear pass over spaces, tabs, CR, LF: blank-line runs included
 _JSON = json.JSONDecoder()
+_MAX_BAD_JSON = 64  # a failed decode may scan to the end of the text: bound the retries, then fail closed
 
 
 def _redact_labelled_json(text: str) -> str:
     """Decode the whole JSON value after a `Label:` (it may be pretty-printed over many lines) and mask it."""
-    parts, pos = [], 0
+    parts, pos, bad = [], 0, 0
     while (m := _JSON_LABEL.search(text, pos)) is not None:
+        start = _BLANKS.match(text, m.end()).end()
+        if text[start : start + 1] not in ("{", "["):
+            parts.append(text[pos : m.end()])
+            pos = m.end()
+            continue
         try:
-            value, end = _JSON.raw_decode(text, m.end())
+            value, end = _JSON.raw_decode(text, start)
         except (ValueError, RecursionError):
+            bad += 1
+            if bad > _MAX_BAD_JSON:
+                return _GUARD_MARK
             parts.append(text[pos : m.end()])
             pos = m.end()
             continue
         shape = {"indent": 2} if "\n" in text[m.end() : end] else {}  # a pretty-printed value stays line-per-field
-        parts.append(text[pos : m.end()] + json.dumps(redact_approval(value), **shape))
+        parts.append(text[pos : m.end()] + text[m.end() : start] + json.dumps(redact_approval(value), **shape))
         pos = end
     return "".join(parts) + text[pos:]
 
@@ -174,6 +184,13 @@ def _guard_lines(original: str, text: str) -> str:
     before, physical = original.split("\n"), text.split("\n")
     if len(before) != len(physical):
         return _GUARD_MARK
+    seen: dict[str, str | None] = {}  # unchanged lines and their joins repeat across the four views: normalise once
+
+    def view_of(piece: str) -> str | None:
+        if piece not in seen:
+            seen[piece] = _guard_view(piece)
+        return seen[piece]
+
     lines = []
     carry = False
     part = None  # None | "head" (in a secret part's headers) | "body"
@@ -181,7 +198,7 @@ def _guard_lines(original: str, text: str) -> str:
     for start, end in _groups(physical):
         group = physical[start:end]
         line = _join(group)
-        views = [_guard_view(piece) for piece in (*before[start:end], _join(before[start:end]), *group, line)]
+        views = [view_of(piece) for piece in (*before[start:end], _join(before[start:end]), *group, line)]
         hits = [h for v in views if v is not None for h in _GUARD_KEY.finditer(v)]
         view = views[-1]
         filled = any(g.strip() for g in (*before[start:end], *group))  # blank only if blank in both texts
