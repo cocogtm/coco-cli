@@ -1010,8 +1010,8 @@ def test_revoke_while_the_card_closed_cue_waits_exits_auth_without_input(
         loop.call_later(0.3, lambda: loop.run_in_executor(None, fake_ws.close_all, 4401, "CLI login revoked"))
         try:
             await asyncio.wait_for(repl._prompt(), 5)
-        except repl_mod._PromptEnded as ended:
-            return ended.status
+        except repl_mod._Stop as ended:
+            return ended.code
         finally:
             await repl._drop()
 

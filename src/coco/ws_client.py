@@ -7,8 +7,10 @@ import json
 import logging
 import re
 
+from websockets.asyncio.client import ClientConnection
 from websockets.asyncio.client import connect as ws_connect
 from websockets.exceptions import ConnectionClosed, InvalidHandshake, InvalidStatus
+from websockets.frames import Frame, Opcode
 
 _SILENT = logging.Logger("coco.ws")  # noqa: LOG001 - standalone on purpose, not in the hierarchy
 _SILENT.setLevel(logging.CRITICAL + 1)
@@ -46,6 +48,17 @@ class WsTimeout(WsError):
 
 class WsProtocolError(WsError):
     pass
+
+
+class _Connection(ClientConnection):
+    """Tells its owner the moment a close frame is parsed, not when the transport finally ends."""
+
+    on_close = None
+
+    def process_event(self, event) -> None:
+        super().process_event(event)
+        if isinstance(event, Frame) and event.opcode is Opcode.CLOSE and self.on_close is not None:
+            self.on_close()
 
 
 class _NoRedirectConnect(ws_connect):
@@ -174,6 +187,7 @@ class WsClient:
         self._first_close: tuple[int | None, str] | None = None
         self._pump_task: asyncio.Task | None = None
         self.early: list[dict] = []  # frames that arrived before `session` (bootstrap cards)
+        self.gone = asyncio.Event()  # set by the reader when the socket ends, so a waiter can race it
 
     @property
     def closed(self) -> bool:
@@ -195,6 +209,7 @@ class WsClient:
                 subprotocols=[f"coco.token.{token}", "coco.v1"],
                 open_timeout=15,
                 logger=_SILENT,
+                create_connection=_Connection,
             )
         except InvalidStatus as exc:
             self._ws = None
@@ -210,6 +225,9 @@ class WsClient:
         except (OSError, InvalidHandshake):
             self._ws = None
             raise WsError("connection failed") from None
+        self._ws.on_close = lambda ws=self._ws: self._close_parsed(ws)
+        if self._ws.protocol.close_rcvd is not None:  # parsed before the hook was set
+            self._close_parsed(self._ws)
         self._pump_task = asyncio.create_task(self._pump(self._ws))
         try:
             if resume is not None:
@@ -248,6 +266,10 @@ class WsClient:
         except ConnectionClosed as exc:
             self._raise_closed(exc)
 
+    def _close_parsed(self, ws) -> None:
+        self._record_close(ws)
+        self.gone.set()
+
     async def _pump(self, ws) -> None:
         """Move whole messages to the inbox, so `buffered` never counts a partial fragment."""
         while True:
@@ -258,6 +280,7 @@ class WsClient:
                 self._record_close(ws)
             await self._inbox.put(item)
             if isinstance(item, Exception):
+                self.gone.set()
                 return
 
     async def recv(self) -> dict:
@@ -279,12 +302,6 @@ class WsClient:
             raise WsProtocolError("protocol error")
         self._apply(frame)
         return frame
-
-    async def wait_ended(self) -> None:
-        """Return once the socket's reader has ended (closed or failed); never raises."""
-        pump = self._pump_task
-        if pump is not None:
-            await asyncio.wait({pump})
 
     def buffered(self) -> bool:
         """True while a whole message (or the close) is waiting: `recv` then never blocks."""

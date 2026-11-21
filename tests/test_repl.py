@@ -454,18 +454,18 @@ def test_revoke_recorded_while_retiring_ends_the_prompt_without_input(cfg_home) 
     async def go():
         try:
             await asyncio.wait_for(repl._prompt(), 3)
-        except repl_mod._PromptEnded as ended:
-            return ended.status
+        except repl_mod._Stop as ended:
+            return ended.code
 
     assert asyncio.run(go()) == Exit.AUTH
 
 
 def test_prompt_race_absorbs_a_revoke_the_pump_recorded_with_input_ready(cfg_home) -> None:
     class Stub:
-        first_close = (4401, "CLI login revoked")  # recorded, but wait_ended has not fired yet
+        first_close = (4401, "CLI login revoked")  # recorded, but `gone` has not fired yet
 
-        async def wait_ended(self) -> None:
-            await asyncio.sleep(3600)
+        def __init__(self) -> None:
+            self.gone = asyncio.Event()
 
         async def close(self) -> None:
             pass
@@ -476,8 +476,8 @@ def test_prompt_race_absorbs_a_revoke_the_pump_recorded_with_input_ready(cfg_hom
     async def go():
         try:
             await asyncio.wait_for(repl._prompt(), 3)
-        except repl_mod._PromptEnded as ended:
-            return ended.status
+        except repl_mod._Stop as ended:
+            return ended.code
         return "input returned"
 
     assert asyncio.run(go()) == Exit.AUTH  # the typed line is never handed back for dispatch
