@@ -357,3 +357,10 @@ def test_thousands_of_leading_zeros_still_select_the_option() -> None:
 
     assert cards._index("0" * 5000 + "1", 1, 3) == 1
     assert cards._index("０" * 5000 + "２", 1, 3) == 2
+
+
+def test_balance_update_prints_the_number_not_a_bare_tag(drive, capsys) -> None:
+    drive([{"type": "balance_update", "balance": 42, "seq": 1}, {"type": "balance_update", "seq": 2}], [])
+    captured = capsys.readouterr()
+    assert "balance: 42" in captured.out
+    assert "[balance_update]" not in captured.err

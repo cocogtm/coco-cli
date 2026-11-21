@@ -34,7 +34,7 @@ def test_redact_approval_quoted_secret_keys_in_prose() -> None:
 
 def test_redact_approval_quoted_keys_and_url_code_in_prose() -> None:
     got = redact_approval('Body: {"password":"hunter2"} then /cb?code=abc123&state=s')
-    assert "hunter2" not in got and "abc123" not in got and "[redacted" in got  # whole line: no mask exemption
+    assert got == "[redacted: line contains a credential field]"  # whole line: no mask exemption
 
 
 def test_redact_approval_bare_code_keys_only() -> None:
@@ -68,7 +68,9 @@ def test_approval_preview_redacts_text_form_code() -> None:
              "payload": {"type": "api_call",
                          "full_arguments_preview": 'POST /token\nBody: {"code":"SECRETX"}\ncode=SECRETX&statusCode=200'}}
     shown = "\n".join(cards._approval_lines(frame))
-    assert "SECRETX" not in shown and "[redacted" in shown
+    mark = "[redacted: line contains a credential field]"
+    assert "SECRETX" not in shown
+    assert [ln.strip() for ln in shown.split("\n")[-3:]] == ["full_arguments_preview: POST /token", mark, mark]
 
 
 def test_approval_preview_redacts_url_comma_and_escaped_json_codes() -> None:
@@ -132,8 +134,10 @@ def test_redact_approval_guard_leaves_non_credential_lines(line) -> None:
 @pytest.mark.parametrize("opener", ['"code":', "code=", "token:", '"refresh_token": "'])
 def test_redact_approval_guards_a_value_on_the_next_line(opener) -> None:
     shown = redact_approval(f'Body: {{\n  {opener}\n  "EXAMPLE"\n}}\nafter')
-    assert "EXAMPLE" not in shown
-    assert shown.endswith("}\nafter") and "[redacted" in shown
+    mark = "[redacted: line contains a credential field]"
+    head, *inner, tail, last = shown.split("\n")
+    assert (head, tail, last) == ("Body: {", "}", "after")
+    assert inner and all(line.strip() == mark for line in inner)  # whole-line marker, not a stray "[redacted"
 
 
 def test_redact_approval_masks_a_named_form_entry() -> None:
@@ -174,3 +178,27 @@ def test_long_backslash_run_is_inspected_in_linear_time():
     start = time.perf_counter()
     redact_approval("\\" * 200_000 + "x")
     assert time.perf_counter() - start < 1.0
+
+
+_MARK = "[redacted: line contains a credential field]"
+
+
+def test_guard_joins_a_backslash_newline_continuation() -> None:
+    assert redact_approval("co\\\nde=EXAMPLE") == _MARK
+    assert redact_approval("curl -d tok\\\nen=EXAMPLE\nafter") == f"{_MARK}\nafter"
+
+
+def test_guard_redacts_a_credential_multipart_body() -> None:
+    body = '--b\r\nContent-Disposition: form-data; name="code"\r\n\r\nEXAMPLE\r\n--b\r\nContent-Disposition: form-data; name="page"\r\n\r\n2\r\n--b--'
+    shown = redact_approval(body)
+    assert "EXAMPLE" not in shown and _MARK in shown
+    assert shown.endswith("name=\"page\"\r\n\r\n2\r\n--b--")
+
+
+def test_guard_carry_judges_every_assignment_on_a_line() -> None:
+    assert redact_approval('password=x "code": "\nEXAMPLE\nafter') == f"{_MARK}\n{_MARK}\nafter"
+
+
+def test_labelled_serialized_form_entry_is_parsed() -> None:
+    shown = redact_approval('Body: {"name":"code_verifier","value":"EXAMPLE"}')
+    assert shown == 'Body: {"name": "code_verifier", "value": "[redacted]"}'

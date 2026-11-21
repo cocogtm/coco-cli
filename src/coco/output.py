@@ -57,6 +57,16 @@ def _credential_name(name: object) -> bool:
     return isinstance(name, str) and bool(_KEY.search(name) or _KEY_EXACT.match(name))
 
 
+_JSON_LINE = re.compile(r"^(\s*[\w-]+:\s*)([{\[].*)$", re.MULTILINE)  # `Body: {...}`: a label before serialized JSON
+
+
+def _redact_json_line(m: re.Match) -> str:
+    try:
+        return m.group(1) + json.dumps(redact_approval(json.loads(m.group(2))))
+    except ValueError:
+        return m.group(0)
+
+
 def redact_approval(value):
     """Mirror the web approval card: sensitive keys and key=value text become [redacted]."""
     if isinstance(value, dict):
@@ -75,7 +85,8 @@ def redact_approval(value):
                 return json.dumps(redact_approval(json.loads(value)), indent=2)
             except ValueError:
                 pass
-        text = _HEADER.sub(lambda m: f"{m.group(1)}: [redacted]", value)
+        text = _JSON_LINE.sub(_redact_json_line, value)
+        text = _HEADER.sub(lambda m: f"{m.group(1)}: [redacted]", text)
         text = _VALUE.sub(lambda m: f"{m.group(1)}=[redacted]", text)
         text = _SECRET_ASSIGN.sub(lambda m: f"{m.group(1)}=[redacted]", text)
         text = _CLI_TOKEN.sub("[redacted]", text)
@@ -109,20 +120,50 @@ def _guard_view(line: str) -> str | None:
     return None
 
 
+_PART_NAME = re.compile(r"content-disposition[^\n]*?\bname\s*=\s*[\"']?([^\"';\s]+)", re.IGNORECASE)
+_PART_HEADER = re.compile(r"[a-z-]+:", re.IGNORECASE)
+
+
+def _secret_part(view: str) -> bool:
+    """A multipart part header naming a credential field: its body is the secret."""
+    m = _PART_NAME.search(view)
+    return m is not None and (_credential_name(m.group(1)) or _GUARD_KEY.search(m.group(1) + "=") is not None)
+
+
 def _guard_lines(text: str) -> str:
     """Fail closed: a line still showing a credential key after the targeted redactors is dropped whole,
-    and so is the next line when the key's value continues there."""
+    and so is the next line when the key's value continues there. A backslash-newline continuation is
+    joined first, and a multipart part named for a credential loses its body."""
+    physical = text.split("\n")
     lines = []
     carry = False
-    for line in text.split("\n"):
+    part = None  # None | "head" (in a secret part's headers) | "body"
+    i = 0
+    while i < len(physical):
+        group = [physical[i]]
+        while group[-1].rstrip("\r").endswith("\\") and i + len(group) < len(physical):
+            group.append(physical[i + len(group)])
+        i += len(group)
+        line = "".join(g.rstrip("\r") if k < len(group) - 1 else g for k, g in enumerate(group))
         view = _guard_view(line)
-        hit = None if view is None else _GUARD_KEY.search(view)
-        if view is None or hit or (carry and line.strip()):
-            line = line[: len(line) - len(line.lstrip())] + _GUARD_MARK
-            carry = view is None or (hit is not None and _GUARD_OPEN.match(view[hit.end():]) is not None)
-        elif line.strip():
-            carry = False
-        lines.append(line)
+        hit = None if view is None else list(_GUARD_KEY.finditer(view))
+        in_part = part == "body" and line.strip() and not line.startswith("--")
+        if part == "head" and not line.strip():
+            part = "body"
+        elif part == "head" and not _PART_HEADER.match(line):
+            part, in_part = "body", True
+        elif part and line.startswith("--"):
+            part = None
+        if view is not None and _secret_part(view):
+            part = "head"
+        if view is None or hit or in_part or (carry and line.strip()):
+            mark = line[: len(line) - len(line.lstrip())] + _GUARD_MARK
+            carry = view is None or any(_GUARD_OPEN.match(view[h.end():]) for h in hit or ())
+            lines.append(mark)
+        else:
+            if line.strip():
+                carry = False
+            lines.extend(group)
     return "\n".join(lines)
 
 

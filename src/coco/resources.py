@@ -262,15 +262,16 @@ def _human(args, payload) -> None:
     sub = args.sub
     if cmd == "strategies" and sub == "list":
         rows = payload if isinstance(payload, list) else []
-        _table(rows, ("id", "status", "name"))
+        _table(rows, ("id", "status", "name"), "No strategies.")
         return
     if cmd == "tasks" and sub == "list":
-        _table(_rows(payload, "tasks"), ("ref", "boardStatus", "urgency", "title"))
+        _table(_rows(payload, "tasks"), ("ref", "boardStatus", "urgency", "title"), "No tasks.")
         return
     if cmd == "chats" and sub == "list":
         _table(
             _rows(payload, "conversations"),
             ("session_id", "last_updated", "message_count", "preview"),
+            "No chats.",
         )
         return
     if cmd == "strategies" and sub == "show":
@@ -292,7 +293,9 @@ def _rows(payload, key: str) -> list:
     return rows if isinstance(rows, list) else []
 
 
-def _table(rows: list, fields: tuple[str, ...]) -> None:
+def _table(rows: list, fields: tuple[str, ...], empty: str) -> None:
+    if not rows:
+        out(empty)
     for item in rows:
         out("\t".join(_cell(item, field) for field in fields))
 

@@ -240,3 +240,13 @@ def test_invalid_grant_survives_unwritable_creds_store(fake_api, cfg_home, capsy
     code = main(["strategies", "list", "--app", app])
     assert code == 2
     assert "coco login" in capsys.readouterr().err
+
+
+def test_empty_lists_say_so_in_plain_mode_and_stay_empty_in_json(fake_api, cfg_home, capsys) -> None:
+    app = fake_api.url
+    _sign_in(app)
+    fake_api.handlers["/api/strategies"] = lambda _req: (200, [])
+    assert main(["strategies", "list", "--app", app]) == 0
+    assert capsys.readouterr().out == "No strategies.\n"
+    assert main(["strategies", "list", "--json", "--app", app]) == 0
+    assert json.loads(capsys.readouterr().out) == []

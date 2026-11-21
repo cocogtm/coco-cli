@@ -315,6 +315,10 @@ def display(kind: str, frame: dict, st: Turn) -> bool:
             f"not available on your plan: {_r(frame.get('feature'))} "
             f"(needs {_r(frame.get('requiredTier'))})"
         )
+    elif kind == "balance_update":
+        balance = frame.get("balance")
+        if isinstance(balance, (int, float)) and not isinstance(balance, bool):
+            out(f"balance: {balance}")  # a bare [balance_update] tag told the user nothing
     elif kind == "budget_warning":
         out("budget: " + _r(frame.get("message")))
     else:
