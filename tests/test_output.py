@@ -296,3 +296,14 @@ def test_json_anywhere_and_truncated_json_never_show_a_credential(text) -> None:
 def test_clean_json_stays_readable() -> None:
     for text in ('Body: {"statusCode": 200, "items": [1, 2], "note": "héllo"}', 'see [1, 2] and {"a": {"b": [true]}}', 'a [b'):
         assert redact_approval(text) == text
+
+
+@pytest.mark.parametrize("text", ['Body: {"device_code":"SECRETX"}', 'Body: {"device_code":"SECRETX"', "device_code=SECRETX", "device-code: SECRETX"])
+def test_device_code_is_a_credential(text) -> None:
+    assert "SECRETX" not in str(redact_approval(text))
+
+
+def test_guard_masks_a_whole_multiline_block_after_a_credential_label() -> None:
+    shown = redact_approval('refresh_token:\n[\n  "SECRETX",\n  ["SECRETY"]\n]\nafter')
+    assert "SECRETX" not in shown and "SECRETY" not in shown and shown.endswith("\nafter")
+    assert "SECRETX" not in redact_approval("password=\n{\n  \"a\": \"SECRETX\"\n")  # unclosed: masks to the end

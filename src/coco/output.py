@@ -27,7 +27,7 @@ def redact_text(text: str) -> str:
 
 _CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
 _KEY = re.compile(r"(?i)(?:api[_-]?key|authorization|bearer|cookie|password|secret|session|token|verifier)")
-_KEY_EXACT = re.compile(r"(?i)^(?:auth(?:orization)?[_-]?)?code$")  # bare code only: a substring hit eats statusCode
+_KEY_EXACT = re.compile(r"(?i)^(?:(?:auth(?:orization)?|device)[_-]?)?code$")  # bare code only: a substring hit eats statusCode
 _VALUE = re.compile(
     r"(?i)\b(api[_-]?key|access[_-]?token|refresh[_-]?token|password|secret|session[_-]?token"
     r"|token)\b[\"']?\s*[:=]\s*[\"']?[^\"',\s}]+"
@@ -130,7 +130,7 @@ def _newlines(m: re.Match) -> str:
 
 
 _GUARD_NAMES = (
-    r"(?:code|auth_code|authorization_code|code_verifier|codeverifier|verifier"
+    r"(?:code|device[_-]?code|auth_code|authorization_code|code_verifier|codeverifier|verifier"
     r"|api[_-]?key|access[_-]?token|refresh[_-]?token|session[_-]?token|client[_-]?secret"
     r"|token|secret|password|authorization|cookie|bearer)"
 )
@@ -203,6 +203,7 @@ def _guard_lines(original: str, text: str) -> str:
 
     lines = []
     carry = False
+    depth = 0  # open [ / { still to close after a credential key whose value is a multi-line block
     part = None  # None | "head" (in a secret part's headers) | "body"
     boundary = None  # the `--<boundary>` line that opened the first part
     for start, end in _groups(physical):
@@ -224,7 +225,10 @@ def _guard_lines(original: str, text: str) -> str:
             part = None
         if view is not None and _secret_part(view):
             part = "head"
-        if None in views or hits or in_part or (carry and filled):
+        if None in views or hits or in_part or depth or (carry and filled):
+            original = _join(before[start:end])  # the masking above may have eaten the opening bracket
+            if filled and (depth or (carry and original.lstrip()[:1] in ("{", "["))):
+                depth = max(0, depth + sum(map(original.count, "[{")) - sum(map(original.count, "]}")))
             mark = line[: len(line) - len(line.lstrip())] + _GUARD_MARK
             carry = None in views or any(
                 _GUARD_OPEN.match(v[h.end():]) for v in views if v is not None for h in _GUARD_KEY.finditer(v)
