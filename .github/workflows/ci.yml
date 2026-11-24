@@ -5,7 +5,15 @@ on:
     branches: [main]
 jobs:
   test:
-    runs-on: ubuntu-latest
+    # Default: self-hosted coco-ci. Override back to hosted with
+    # CI_RUNS_ON='"ubuntu-latest"' (same switch as claude-swarm / flowsprite).
+    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '["self-hosted","coco-ci"]') }}
+    timeout-minutes: 15
+    env:
+      TZ: UTC
+      UV_CACHE_DIR: ${{ runner.temp }}/uv-cache
+      UV_PYTHON_INSTALL_DIR: ${{ runner.temp }}/uv-python
+      UV_TOOL_DIR: ${{ runner.temp }}/uv-tools
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
