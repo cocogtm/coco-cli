@@ -171,6 +171,7 @@ class WsClient:
         self._inbox: asyncio.Queue = asyncio.Queue()  # whole messages, or the end; the reader never blocks
         self._first_close: tuple[int | None, str] | None = None
         self._pump_task: asyncio.Task | None = None
+        self.gone = asyncio.Event()  # set by the reader when the socket ends, so a waiter can race it
 
     @property
     def closed(self) -> bool:
@@ -252,6 +253,7 @@ class WsClient:
                 self._record_close(ws)
             await self._inbox.put(item)
             if isinstance(item, Exception):
+                self.gone.set()
                 return
 
     async def recv(self) -> dict:
