@@ -33,6 +33,8 @@ _REVOKED = "Your CLI login was revoked. Run `coco login`."
 _UNAVAILABLE = "login check unavailable; try again shortly"
 _IDLE_REFRESH = 600  # seconds of JWT left below which an idle session refreshes
 _SEND_REFRESH = 300  # ... and below which a chat is not sent on the old socket
+# ponytail: judgement number; a connection that lived this long and then hit an expiry earns a refresh
+_HEALTHY_CONNECTION = 30.0  # seconds
 _BACKOFF = (1, 2, 4)  # seconds before each retry after a 1011 `auth check unavailable`
 _SIGINT = 130
 _DRAIN = 2  # seconds to wait for a cancel to be answered
@@ -66,6 +68,13 @@ def _rejected_resume(message: str) -> bool:
     )
 
 
+class _Stop(Exception):
+    """The run ends with this exit status (a close seen while idle at the prompt)."""
+
+    def __init__(self, code: int) -> None:
+        self.code = code
+
+
 _RETRY = object()  # a stale card reader released stdin without reading: the prompt reads itself
 
 
@@ -89,6 +98,7 @@ class Repl:
         self._streamed = False
         self._side_effect = False
         self._expiries = 0
+        self._connected_at: float | None = None
         self._unavailable = 0
         self._after_expiry = False
         self._revoked_seen = False  # sticky across client replacement
@@ -119,7 +129,7 @@ class Repl:
             line = await self._orphan_wait
             if line is not _RETRY:
                 self._not_sent(line)
-        return await self._on_thread(lambda: self.read_line("> "))
+        return await self._on_thread(lambda: self.read_line("> "), idle=True)
 
     @staticmethod
     def _not_sent(line: object) -> None:
@@ -144,8 +154,13 @@ class Repl:
         except RuntimeError:  # the loop is gone: nobody is waiting
             pass
 
-    async def _on_thread(self, fn):
-        """Run a blocking call on the daemon thread prompt_blocked() watches (card answers use it too)."""
+    async def _on_thread(self, fn, idle: bool = False):
+        """Run a blocking call on the daemon thread prompt_blocked() watches (card answers use it too).
+
+        The wait also watches the socket: a v1.2 auth close reaches the one `_handle_close` while the
+        prompt is still blocked. At `> ` (idle) it reconnects or ends the run; at a card prompt only a
+        revoke ends it (the caller's `LoginRevoked` path), so no answer is sent after it.
+        """
         loop = self._loop = asyncio.get_running_loop()
         fut: asyncio.Future = loop.create_future()
 
@@ -167,7 +182,31 @@ class Repl:
 
         self._prompt_thread = threading.Thread(target=work, daemon=True)
         self._prompt_thread.start()
-        return await fut
+        try:
+            while not fut.done() and self._client is not None:
+                client = self._client
+                gone = loop.create_task(client.gone.wait())
+                try:
+                    await asyncio.wait({fut, gone}, return_when=asyncio.FIRST_COMPLETED)
+                finally:
+                    gone.cancel()
+                if fut.done():
+                    break
+                self._absorb(client)
+                found = client.close_error()
+                if found is None:  # a plain drop: the next turn reconnects, as before
+                    break
+                if not idle:
+                    if isinstance(found, LoginRevoked):
+                        raise found
+                    break
+                status = await self._open()  # revoke -> exit, expired/unavailable -> reconnect + resume
+                if status is not None:
+                    raise _Stop(status)
+            return await fut
+        finally:
+            if not fut.done():
+                fut.cancel()  # the thread may still hold stdin; its late line goes nowhere
 
     def prompt_blocked(self) -> bool:
         """True while a prompt thread still sits in read_line (after Ctrl-C at the prompt)."""
@@ -223,6 +262,9 @@ class Repl:
                             code = status
                             break
                         line = runner.run(self._prompt())
+                    except _Stop as stop:
+                        code = stop.code
+                        break
                     except (KeyboardInterrupt, EOFError):
                         out("")
                         break
@@ -428,6 +470,7 @@ class Repl:
         while True:
             try:
                 await self._client.connect(resume=resume, new_chat=new_chat)
+                self._connected_at = asyncio.get_running_loop().time()
                 self._resume_sent = resume is not None
                 self._after_expiry = False
                 return None
@@ -495,6 +538,9 @@ class Repl:
         if self._revoked_seen:
             return await self._revoked()
         if isinstance(exc, TokenExpired):
+            born, self._connected_at = self._connected_at, None
+            if born is not None and asyncio.get_running_loop().time() - born >= _HEALTHY_CONNECTION:
+                self._expiries = 0  # it expired after a healthy life, not on the fresh token
             self._expiries += 1
             if self._expiries >= 2:  # one refresh per close; keep the refresh token
                 await self._drop()
