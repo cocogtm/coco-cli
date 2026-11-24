@@ -52,7 +52,8 @@ def test_idle_with_under_ten_minutes_refreshes_and_resumes_without_a_4401(
     assert _run(fake_ws, fake_api, ["hello", "again", "/quit"]) == 0
     assert calls["n"] == 2
     assert len(fake_ws.conns) == 2
-    assert _types(fake_ws.conns[1]) == ["resume", "chat"]
+    assert _types(fake_ws.conns[0]) == ["session_ready"]
+    assert _types(fake_ws.conns[1]) == ["resume", "chat", "chat"]
     assert fake_ws.conns[1]["frames"][0]["session_token"] == "S1"
     assert capsys.readouterr().out.count("hi there") == 2
 

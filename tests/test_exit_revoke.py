@@ -90,7 +90,14 @@ def test_revoked_then_a_second_ctrl_c_in_the_teardown(
 
 def test_revoked_at_connect(fake_ws, fake_api, cfg_home, capsys) -> None:
     fake_ws.fail_connects, fake_ws.close_reason = 1, _REVOKED
-    _assert_revoked_exit(_repl(fake_ws, fake_api, ["hello", "/quit"]), fake_ws.url, capsys)
+    repl = _repl(fake_ws, fake_api, [])
+
+    def read_line(_prompt):
+        pytest.fail("startup revoke must exit before reading input")
+
+    repl.read_line = read_line
+    _assert_revoked_exit(repl, fake_ws.url, capsys)
+    assert all(not c["frames"] for c in fake_ws.conns)
 
 
 def test_revoked_beside_a_protocol_error(fake_ws, fake_api, cfg_home, capsys) -> None:
@@ -150,27 +157,32 @@ def test_ctrl_c_while_connecting_drops_the_half_open_session(
     async def on_session(ws, _frame: dict) -> None:
         seen["n"] += 1
         if seen["n"] == 1:
-            await asyncio.sleep(30)  # the first connect never gets its `session`
+            await ws.wait_closed()  # startup never gets its `session`
+            return
         await ws.send(json.dumps({"type": "session", "token": "S2"}))
 
     fake_ws.on_session = on_session
-    repl = _repl(fake_ws, fake_api, ["hello", "again", "/quit"])
+    repl = _repl(fake_ws, fake_api, ["hello", "/quit"])
     first_line = repl.read_line
     lines = {"n": 0}
 
     def read_line(prompt):
         lines["n"] += 1
-        if lines["n"] == 2:  # the connect is stuck by now
+        if lines["n"] == 1:  # Ctrl-C cancelled startup before the first prompt
             assert repl._client is None  # discarded, not left half open
         return first_line(prompt)
 
     repl.read_line = read_line
     timer = threading.Timer(0.6, os.kill, (os.getpid(), signal.SIGINT))
     timer.start()
-    assert repl.run() == Exit.OK
-    timer.cancel()
+    try:
+        assert repl.run() == Exit.OK
+    finally:
+        timer.cancel()
     chats = [f for c in fake_ws.conns for f in c["frames"] if f["type"] == "chat"]
-    assert [c["message"] for c in chats] == ["again"]  # on the fresh, established session
+    assert [c["message"] for c in chats] == ["hello"]  # first chat on a fresh session
+    assert chats[0]["startNew"] is True
+    assert capsys.readouterr().err == ""
     assert fake_ws.conns[-1]["frames"][0]["type"] == "session_ready"
 
 
