@@ -5,8 +5,18 @@ on:
     branches: [main]
 jobs:
   test:
-    runs-on: ubuntu-latest
+    # Default: self-hosted coco-ci. Override back to hosted with
+    # CI_RUNS_ON='"ubuntu-latest"' (same switch as claude-swarm / flowsprite).
+    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '["self-hosted","coco-ci"]') }}
+    timeout-minutes: 15
+    env:
+      TZ: UTC
     steps:
+      - name: Isolate uv state on the shared host
+        run: |
+          echo "UV_CACHE_DIR=$RUNNER_TEMP/uv-cache" >> "$GITHUB_ENV"
+          echo "UV_PYTHON_INSTALL_DIR=$RUNNER_TEMP/uv-python" >> "$GITHUB_ENV"
+          echo "UV_TOOL_DIR=$RUNNER_TEMP/uv-tools" >> "$GITHUB_ENV"
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
       - run: uv sync
