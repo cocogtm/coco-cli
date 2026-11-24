@@ -31,7 +31,7 @@ def test_resume_after_idle_close(fake_ws, fake_api, cfg_home, capsys) -> None:
         ).run()
 
     assert run() == 0
-    assert fake_ws.conns[0]["frames"][0] == {"type": "session_ready"}
+    assert fake_ws.conns[0]["frames"][0] == {"type": "session_ready", "newChat": True}
     assert fake_ws.conns[0]["frames"][1]["startNew"] is True
     assert fake_ws.conns[1]["frames"] == [_RESUME, _CHAT]
     assert capsys.readouterr().out.count("hi there") >= 2

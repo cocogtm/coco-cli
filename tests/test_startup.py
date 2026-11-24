@@ -12,9 +12,20 @@ from coco.creds import load, save
 from coco.repl import Repl
 
 
-def test_startup_handshake_precedes_input_without_starting_chat(fake_ws, fake_api, cfg_home):
+@pytest.mark.parametrize(
+    "conversation,commands,ready,chat",
+    [
+        (None, [], {"type": "session_ready", "newChat": True}, {"startNew": True}),
+        ("C9", [], {"type": "session_ready"}, {"conversationId": "C9"}),
+        (None, ["/open C9"], {"type": "session_ready", "newChat": True},
+         {"conversationId": "C9"}),
+    ],
+)
+def test_startup_handshake_precedes_input_without_starting_chat(
+    fake_ws, fake_api, cfg_home, conversation, commands, ready, chat
+):
     save(fake_ws.url, {"refreshToken": "coco_cli_RT"})
-    lines = iter(["hello", "/quit"])
+    lines = iter([*commands, "hello", "/quit"])
     prompted = False
 
     def read_line(_prompt):
@@ -23,16 +34,17 @@ def test_startup_handshake_precedes_input_without_starting_chat(fake_ws, fake_ap
             pytest.fail("the first prompt appeared before the WebSocket handshake")
         if not prompted:
             prompted = True
-            assert fake_ws.conns[0]["frames"] == [{"type": "session_ready"}]
+            assert fake_ws.conns[0]["frames"] == [ready]
         return next(lines)
 
     assert Repl(
-        fake_ws.url, read_line=read_line, access=AccessToken(fake_api.url, "coco_cli_RT")
+        fake_ws.url, conversation=conversation, read_line=read_line,
+        access=AccessToken(fake_api.url, "coco_cli_RT")
     ).run() == Exit.OK
     assert len(fake_ws.conns) == 1
     assert fake_ws.conns[0]["frames"] == [
-        {"type": "session_ready"},
-        {"type": "chat", "message": "hello", "startNew": True},
+        ready,
+        {"type": "chat", "message": "hello", **chat},
     ]
 
 

@@ -283,12 +283,15 @@ class Repl:
 
     async def _startup_connect(self) -> int | None:
         """Best effort: keep auth exits, but let an unavailable backend wait for the first chat."""
+        self._new_chat = self.conversation_id is None
         try:
-            status = await self._open()  # no chat yet: new_chat=False and no resume
+            status = await self._open()
             if status is None or status == Exit.AUTH:
                 return status
         except (asyncio.CancelledError, KeyboardInterrupt):
             pass  # Ctrl-C during startup cancels only this connection attempt
+        finally:
+            self._new_chat = False
         await self._drop()
         return Exit.AUTH if self._revoked_seen else None
 
