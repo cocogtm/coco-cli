@@ -139,7 +139,7 @@ def test_start_new_survives_cancelled_open(fake_ws, fake_api, cfg_home, monkeypa
 
     async def open_once(self):
         calls["n"] += 1
-        if calls["n"] == 1:
+        if calls["n"] == 2:  # cancel the first chat open, after startup connected
             raise asyncio.CancelledError()
         return await original(self)
 
@@ -220,7 +220,7 @@ def test_connect_timeout_exits_timeout(fake_ws, fake_api, cfg_home, capsys, monk
     ).run()
     assert code == 3
     captured = capsys.readouterr()
-    assert captured.err.strip() == "connection timed out"
+    assert captured.err.splitlines() == ["connection timed out", "connection timed out"]
     blob = captured.out + captured.err
     assert "jwt2" not in blob
     assert "coco_cli_RT" not in blob

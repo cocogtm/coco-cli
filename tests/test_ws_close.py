@@ -175,7 +175,7 @@ def test_unavailable_at_connect_retries_then_gives_up(
     fake_ws.fail_connects = 99
     save(fake_ws.url, {"refreshToken": "coco_cli_RT"})
     assert _run(fake_ws, fake_api, ["hello", "/quit"]) == Exit.BACKEND
-    assert len(fake_ws.conns) == 4
+    assert len(fake_ws.conns) == 8  # four startup attempts, then four at the first chat
     assert _refreshes(fake_api) == 1
     assert "unavailable" in capsys.readouterr().err
     assert load(fake_ws.url) is not None

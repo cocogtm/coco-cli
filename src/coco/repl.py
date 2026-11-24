@@ -253,6 +253,9 @@ class Repl:
         code = Exit.OK
         with asyncio.Runner() as runner:
             try:
+                status = runner.run(self._startup_connect())
+                if status is not None:
+                    return status
                 while True:
                     try:
                         if self._reported != "blocked":
@@ -319,6 +322,20 @@ class Repl:
                     finally:
                         self._absorb(client)
         return code
+
+    async def _startup_connect(self) -> int | None:
+        """Best effort: keep auth exits, but let an unavailable backend wait for the first chat."""
+        self._new_chat = self.conversation_id is None
+        try:
+            status = await self._open()
+            if status is None or status == Exit.AUTH:
+                return status
+        except (asyncio.CancelledError, KeyboardInterrupt):
+            pass  # Ctrl-C during startup cancels only this connection attempt
+        finally:
+            self._new_chat = False
+        await self._drop()
+        return Exit.AUTH if self._revoked_seen else None
 
     def _handle_close(self, code: int | None, reason: str):
         """The one place a close is judged: a revoked login is remembered for every exit path."""
