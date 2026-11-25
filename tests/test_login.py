@@ -358,3 +358,52 @@ def test_logout_deletes_credentials_when_revoke_times_out(
     assert logout(app) == 0
     assert load(app) is None
     assert "revoke failed" in capsys.readouterr().err
+
+
+def _sub_org_token(sub: str = "u-1", org: str = "o-1") -> str:
+    payload = base64.urlsafe_b64encode(
+        json.dumps({"sub": sub, "org_id": org}).encode()
+    ).rstrip(b"=").decode()
+    return f"h.{payload}.s"
+
+
+def test_whoami_shows_name_email_and_company_from_settings(
+    fake_api, cfg_home, capsys
+) -> None:
+    token = _sub_org_token()
+    fake_api.handlers["/api/auth/cli/refresh"] = lambda _request: (
+        200,
+        {"token": token, "expiresIn": 900},
+    )
+    fake_api.handlers["/api/settings/u-1"] = lambda _request: (
+        200,
+        {"name": "Ada Lovelace", "email": "ada@example.com", "companyName": "Analytical"},
+    )
+    save(fake_api.url, {"refreshToken": "rt", "loginId": "L1", "name": "ada"})
+    assert whoami(fake_api.url) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert lines == [
+        fake_api.url,
+        "name: Ada Lovelace",
+        "email: ada@example.com",
+        "company: Analytical",
+        "sub: u-1",
+        "org_id: o-1",
+    ]
+    settings = [r for r in fake_api.requests if r["path"] == "/api/settings/u-1"]
+    assert len(settings) == 1
+    assert settings[0]["method"] == "GET"
+    assert settings[0]["headers"]["Authorization"] == f"Bearer {token}"
+
+
+def test_whoami_keeps_token_claims_when_settings_fail(fake_api, cfg_home, capsys) -> None:
+    fake_api.handlers["/api/auth/cli/refresh"] = lambda _request: (
+        200,
+        {"token": _sub_org_token(), "expiresIn": 900},
+    )
+    fake_api.handlers["/api/settings/u-1"] = lambda _request: (500, {"detail": "boom"})
+    save(fake_api.url, {"refreshToken": "rt", "loginId": "L1", "name": "ada"})
+    assert whoami(fake_api.url) == 0
+    captured = capsys.readouterr()
+    assert captured.out.splitlines() == [fake_api.url, "sub: u-1", "org_id: o-1"]
+    assert captured.err == ""

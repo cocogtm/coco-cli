@@ -230,6 +230,21 @@ def revoke(app: str, login_id: str, access_token: str) -> dict:
     )
 
 
+def settings(app: str, user_id: str, access_token: str) -> dict:
+    """The signed-in user's profile (name, email, companyName) from the web app."""
+    quoted = urllib.parse.quote(user_id, safe="")
+    result = _post_json(
+        _join(app, f"/api/settings/{quoted}"),
+        None,
+        access_token,
+        method="GET",
+        resource=True,
+    )
+    if not isinstance(result, dict):
+        raise ApiError("invalid response")
+    return result
+
+
 def _jwt_exp(token: str) -> float | None:
     """`exp` of our own access JWT; no signature check, it is only a refresh hint."""
     parts = token.split(".")
