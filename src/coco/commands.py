@@ -70,6 +70,25 @@ def _jwt_payload(token: str) -> dict | None:
     return data
 
 
+_PROFILE = (("name", "name"), ("email", "email"), ("companyName", "company"))
+
+
+def _profile(app: str, sub: object, token: str) -> list[tuple[str, str]]:
+    """Name, email and company from the web app; empty when the lookup fails."""
+    if not isinstance(sub, str) or sub == "":
+        return []
+    try:
+        data = authapi.settings(app, sub, token)
+    except (authapi.AuthError, authapi.ApiError):
+        return []
+    rows = []
+    for key, label in _PROFILE:
+        value = data.get(key)
+        if isinstance(value, str) and value.strip():
+            rows.append((label, " ".join(value.split())))
+    return rows
+
+
 def whoami(app: str) -> int:
     entry = creds.load(app)
     if entry is None:
@@ -87,8 +106,11 @@ def whoami(app: str) -> int:
         err("malformed token")
         return Exit.PROTOCOL
     lines = [app]
+    profile = _profile(app, payload.get("sub"), token)
+    lines.extend(f"{label}: {value}" for label, value in profile)
+    shown = {label for label, _ in profile}
     for key in _CLAIMS:
-        if key not in payload:
+        if key not in payload or key in shown:
             continue
         value = payload[key]
         if value is None or isinstance(value, (dict, list)):
