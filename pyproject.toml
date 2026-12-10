@@ -1,10 +1,22 @@
 [project]
-name = "coco"
-version = "0.1.0"
+name = "joinco"
+version = "0.1.1"
 description = "Terminal client for Coco"
 readme = "README.md"
 requires-python = ">=3.12"
+classifiers = [
+    "Environment :: Console",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+]
 dependencies = ["websockets>=15.0,<17"]
+
+[project.urls]
+Homepage = "https://github.com/cocogtm/coco-cli"
+Repository = "https://github.com/cocogtm/coco-cli"
+Issues = "https://github.com/cocogtm/coco-cli/issues"
 
 [project.scripts]
 coco = "coco.__main__:main"

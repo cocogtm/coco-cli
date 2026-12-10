@@ -5,8 +5,13 @@ Terminal client for Coco, the GTM co-worker. Talks to the Coco backend over the 
 ## Install
 
 ```bash
-uv tool install git+https://github.com/cocogtm/coco-cli@<tag>
+uv tool install joinco   # or: pipx install joinco (after the first PyPI release)
+uv tool install git+https://github.com/cocogtm/coco-cli@v0.1.1   # fallback, from git
 ```
+
+The PyPI package is `joinco`; the command is `coco`.
+
+Upgrade: `uv tool upgrade joinco` / `pipx upgrade joinco`. Uninstall: `uv tool uninstall joinco` / `pipx uninstall joinco`.
 
 ## Commands
 

@@ -6,7 +6,7 @@ import argparse
 import os
 import sys
 
-from coco import commands, login, openpage, resources
+from coco import __version__, commands, login, openpage, resources
 from coco.config import ConfigError, Exit, resolve_app
 from coco.output import err
 from coco.repl import Repl
@@ -27,6 +27,7 @@ def _write_parser(parent, name: str):
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="coco", allow_abbrev=False)
+    parser.add_argument("--version", action="version", version=f"coco {__version__}")
     parser.add_argument("--app", default=None)
     parser.add_argument("--conversation", default=None)
     sub = parser.add_subparsers(dest="cmd")
