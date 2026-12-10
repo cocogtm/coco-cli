@@ -306,6 +306,9 @@ class Repl:
                     if text == "/attach" or text.startswith("/attach "):
                         self._attach(text[7:].strip())
                         continue
+                    if text == "/stop-run":
+                        cards.stop_run(self.access.request, self.conversation_id)
+                        continue
                     if text == "/open" or text.startswith("/open "):
                         target = text[5:].strip()
                         if target == "":
@@ -755,8 +758,14 @@ class Repl:
                 state.linked.add(f"notty:{kind}")
                 out(f"approval needs an interactive terminal; rejected. open in web: "
                     f"{self._card_url(frame)}")
+        if not self.interactive and kind in cards.INTERACTIVE_ONLY:
+            out(f"this card needs an interactive terminal. open in web: {self._card_url(frame)}")
+            return
+        extra = {}
+        if kind == "run_approval_needed":
+            extra = {"api": self.access.request, "conversation_id": self.conversation_id}
         try:
-            replies = await self._on_thread(lambda: cards.HANDLERS[kind](frame, ask, state))
+            replies = await self._on_thread(lambda: cards.HANDLERS[kind](frame, ask, state, **extra))
         except cards.Abort:
             self._cancelling = True
             raise asyncio.CancelledError from None  # _turn -> _on_cancel: one bounded cancel and drain
