@@ -31,3 +31,7 @@ Credentials live in `~/.config/coco/credentials.json` (mode 0600); the access to
 ```bash
 uv sync && uv run ruff check . && uv run pytest -q
 ```
+
+## License
+
+MIT. See [LICENSE](LICENSE).
