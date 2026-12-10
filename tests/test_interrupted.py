@@ -918,3 +918,24 @@ def test_protocol_error_cancelling_the_first_chat_restarts_the_conversation(
     asyncio.run(run())
     chats = [f for c in fake_ws.conns for f in c["frames"] if f["type"] == "chat"]
     assert [bool(f.get("startNew")) for f in chats] == [True, True]
+
+
+def test_frames_before_session_retain_only_bootstrap_cards(fake_ws, fake_api, cfg_home) -> None:
+    async def on_session(ws, _frame: dict) -> None:
+        for n in range(50):
+            await ws.send(json.dumps({"type": "token", "content": "x" * 100, "seq": n}))
+        await ws.send(json.dumps({"type": "meta_review", "cardId": "P1"}))
+        await ws.send(json.dumps({"type": "session", "token": "S1"}))
+
+    fake_ws.on_session = on_session
+    save(fake_ws.url, {"refreshToken": "coco_cli_RT"})
+    client = WsClient(fake_ws.url, AccessToken(fake_api.url, "coco_cli_RT"))
+
+    async def go():
+        try:
+            await client.connect()
+            return list(client.early)
+        finally:
+            await client.close()
+
+    assert [f["type"] for f in asyncio.run(go())] == ["meta_review"]

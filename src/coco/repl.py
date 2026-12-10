@@ -13,6 +13,7 @@ from coco.authapi import AccessToken, ApiError, ApiTimeout, AuthError, InvalidGr
 from coco.config import Exit
 from coco.output import err, notice, out
 from coco.ws_client import (
+    BOOTSTRAP_CARDS,
     AuthRejected,
     AuthUnavailable,
     LoginRevoked,
@@ -41,7 +42,6 @@ _SIGINT = 130
 _DRAIN = 2  # seconds to wait for a cancel to be answered
 
 # the server pushes these at connect, with no conversationId: never the answer to a chat
-_BOOTSTRAP_CARDS = frozenset({"meta_review", "belief_review"})
 _INTERRUPTED = "request interrupted; resend"
 _PARTLY_RAN = "request interrupted; it may have partly run - check before resending"
 _SIDE_EFFECT_KINDS = frozenset({"autonomous_action", "artifact_ready"})
@@ -508,6 +508,9 @@ class Repl:
                 self._connected_at = asyncio.get_running_loop().time()
                 self._resume_sent = resume is not None
                 self._after_expiry = False
+                early, self._client.early = self._client.early, []
+                for frame in early:
+                    self._bootstrap_notice(frame)
                 return None
             except (LoginRevoked, TokenExpired, AuthUnavailable) as exc:
                 status = await self._on_auth_close(exc)
@@ -693,8 +696,7 @@ class Repl:
                 self._owed_first = self.conversation_id is None
                 out("cancelled")
                 return True
-            if isinstance(kind, str) and kind in _BOOTSTRAP_CARDS and not frame.get("conversationId"):
-                out(f"{kind}: review in the web app: {self._card_url(frame)}")  # not this turn's
+            if self._bootstrap_notice(frame):  # not this turn's
                 continue
             if isinstance(kind, str) and kind in cards.HANDLERS:
                 await self._card(kind, frame)
@@ -707,6 +709,13 @@ class Repl:
                 notice(kind)
             else:
                 self._link(kind, frame)
+
+    def _bootstrap_notice(self, frame: dict) -> bool:
+        kind = frame.get("type")
+        if not (isinstance(kind, str) and kind in BOOTSTRAP_CARDS and not frame.get("conversationId")):
+            return False
+        out(f"{kind}: review in the web app: {self._card_url(frame)}")
+        return True
 
     def _ask(self, state: cards.Turn, prompt: str, gone: list | None = None) -> str:
         # ponytail: a reader thread already blocked in input() after Ctrl-C can still swallow one

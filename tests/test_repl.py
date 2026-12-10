@@ -427,3 +427,16 @@ def test_chat_after_a_cancelled_first_turn_starts_a_new_conversation(fake_ws, fa
     frames = fake_ws.conns[1]["frames"]
     assert next(f for f in frames if f["type"] == "chat" and f["message"] == "again").get("startNew")
     assert next(f for f in frames if f["type"] == "session_ready").get("newChat")  # the handshake too
+
+
+def test_bootstrap_card_pushed_before_session_is_announced(fake_ws, fake_api, cfg_home, capsys) -> None:
+    async def on_session(ws, _frame: dict) -> None:
+        await ws.send(json.dumps({"type": "meta_review", "id": "M1"}))
+        await ws.send(json.dumps({"type": "session", "token": "S1"}))
+
+    fake_ws.on_session = on_session
+    save(fake_ws.url, {"refreshToken": "coco_cli_RT"})
+    lines = iter(["hello", "/quit"])
+    repl = Repl(fake_ws.url, read_line=lambda _p: next(lines), access=AccessToken(fake_api.url, "coco_cli_RT"))
+    assert repl.run() == 0
+    assert "meta_review: review in the web app" in capsys.readouterr().out

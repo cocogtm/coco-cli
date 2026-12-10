@@ -160,6 +160,10 @@ def resume_frame(session_token: str, last_seq: int, new_chat: bool = False) -> d
     return frame
 
 
+# the server pushes these at connect, with no conversationId: never the answer to a chat
+BOOTSTRAP_CARDS = frozenset({"meta_review", "belief_review"})
+
+
 class WsClient:
     def __init__(self, app: str, access) -> None:
         self.app = app
@@ -171,6 +175,7 @@ class WsClient:
         self._inbox: asyncio.Queue = asyncio.Queue()  # whole messages, or the end; the reader never blocks
         self._first_close: tuple[int | None, str] | None = None
         self._pump_task: asyncio.Task | None = None
+        self.early: list[dict] = []  # bootstrap cards that arrived before `session`
         self.gone = asyncio.Event()  # set by the reader when the socket ends, so a waiter can race it
 
     @property
@@ -219,8 +224,11 @@ class WsClient:
             async with asyncio.timeout(15):
                 while True:
                     frame = await self.recv()
-                    if frame.get("type") == "session":
+                    kind = frame.get("type")
+                    if kind == "session":
                         return
+                    if isinstance(kind, str) and kind in BOOTSTRAP_CARDS and not frame.get("conversationId"):
+                        self.early.append(frame)
         except (AuthRejected, TokenExpired, AuthUnavailable):
             await self.close()
             raise
