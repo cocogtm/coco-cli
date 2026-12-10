@@ -126,6 +126,7 @@ class Repl:
             self._not_sent(value)
         elif self._reading:  # that stale reader still owns stdin; its next line is not chat either
             self._orphan_wait = asyncio.get_running_loop().create_future()
+            err("(card closed; type a line to continue)")  # the dead card prompt is still on screen
             line = await self._orphan_wait
             if line is not _RETRY:
                 self._not_sent(line)
@@ -417,7 +418,7 @@ class Repl:
         """A close with no terminal frame: the server cancelled the turn, so never replay it.
 
         Report it, forget the session token and cursor, and reconnect on a fresh session;
-        the next chat continues the last saved conversation.
+        the next chat reconnects (and continues the last saved conversation).
         """
         err(_PARTLY_RAN if self._side_effect else _INTERRUPTED)
         if not self.conversation_id and self._first_chat:
@@ -427,11 +428,8 @@ class Repl:
             if status is not None:
                 return status
         self._resume = None
-        await self._drop()
-        try:
-            return await self._open()
-        except asyncio.CancelledError:
-            return _SIGINT  # Ctrl-C while reconnecting after a drop
+        await self._drop()  # the next chat's _open reconnects; a silent server never ends the REPL here
+        return None
 
     async def _refresh_if_low(self, floor: float) -> int | None:
         """Swap to a fresh JWT before the old one lapses: same refresh and resume as a 4401."""
@@ -525,9 +523,9 @@ class Repl:
             # whole messages already received come first, before and after the cancel attempt
             if not await self._read_until_end(buffered_only=True):
                 try:
-                    if not client.closed:
-                        await client.send(cancel_frame())
-                    async with asyncio.timeout(_DRAIN):  # an unanswered cancel never blocks
+                    async with asyncio.timeout(_DRAIN):  # neither a stalled write nor a silent server blocks
+                        if not client.closed:
+                            await client.send(cancel_frame())
                         await self._read_until_end()
                 except (WsClosed, AuthRejected):
                     if not await self._read_until_end(buffered_only=True):
@@ -544,6 +542,10 @@ class Repl:
             return await self._mid_turn_close(exc)
         except WsError as exc:
             err(str(exc))
+            self._resume = None
+            if not self.conversation_id and self._first_chat:
+                self._started = False  # the next connection must start the conversation again
+            await self._drop()  # frames still queued would answer the next chat
         self._absorb(self._client)  # a revoked close that landed with the answer ends the run
         return await self._revoked() if self._revoked_seen else None
 
@@ -728,8 +730,7 @@ class Repl:
             replies = await self._on_thread(lambda: cards.HANDLERS[kind](frame, ask, state))
         except cards.Abort:
             self._cancelling = True
-            await self._client.send(cancel_frame())
-            return
+            raise asyncio.CancelledError from None  # _turn -> _on_cancel: one bounded cancel and drain
         finally:
             gone.append(True)
         if replies is None:

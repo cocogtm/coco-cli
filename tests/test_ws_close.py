@@ -22,11 +22,18 @@ def _fast_backoff(monkeypatch):
     monkeypatch.setattr(repl_mod, "_BACKOFF", (0, 0, 0))
 
 
-def _run(fake_ws, fake_api, lines):
+def _run(fake_ws, fake_api, lines, seen=None):
     it = iter(lines)
+
+    def read_line(_p):
+        line = next(it)
+        if seen is not None:
+            seen.append(line)
+        return line
+
     return Repl(
         fake_ws.url,
-        read_line=lambda _p: next(it),
+        read_line=read_line,
         access=AccessToken(fake_api.url, "coco_cli_RT"),
     ).run()
 
@@ -90,9 +97,9 @@ def test_expired_mid_turn_refreshes_reconnects_fresh_and_reports_interrupted(
     fake_ws.on_resume = _finish  # a replay of the dead turn: never rendered
     save(fake_ws.url, {"refreshToken": "coco_cli_RT"})
     assert _run(fake_ws, fake_api, ["hello", "/quit"]) == 0
-    assert _refreshes(fake_api) == 2
+    assert _refreshes(fake_api) == 1  # the refresh waits for the next chat: no reconnect at the prompt
     assert len(_chats(fake_ws)) == 1
-    assert fake_ws.conns[1]["frames"][0]["type"] == "session_ready"
+    assert len(fake_ws.conns) == 1
     captured = capsys.readouterr()
     assert "there" not in captured.out
     assert "request interrupted; resend" in captured.err
@@ -128,8 +135,7 @@ def test_unknown_4401_then_refresh_works_connects(
 def test_unknown_4401_refresh_rejected_as_invalid_is_revoked(
     fake_ws, fake_api, cfg_home, capsys, reason
 ) -> None:
-    fake_ws.close_reason = reason
-    fake_ws.fail_connects = 5
+    fake_ws.on_chat = _drop_once(4401, reason)  # an established turn is cut: the refresh is deferred
     calls = {"n": 0}
 
     def refresh(_req: dict):
@@ -140,7 +146,9 @@ def test_unknown_4401_refresh_rejected_as_invalid_is_revoked(
 
     fake_api.handlers["/api/auth/cli/refresh"] = refresh
     save(fake_ws.url, {"refreshToken": "coco_cli_RT"})
-    assert _run(fake_ws, fake_api, ["hello", "/quit"]) == Exit.AUTH
+    seen: list = []
+    assert _run(fake_ws, fake_api, ["hello", "again", "/quit"], seen) == Exit.AUTH
+    assert seen == ["hello", "again"]  # the second prompt was read before the failing refresh
     assert "revoked" in capsys.readouterr().err
     assert load(fake_ws.url) is None
 
@@ -152,7 +160,7 @@ def test_unknown_4401_mid_turn_is_expiry_not_revocation(
     fake_ws.on_chat = _drop_once(4401, reason)
     save(fake_ws.url, {"refreshToken": "coco_cli_RT"})
     assert _run(fake_ws, fake_api, ["hello", "/quit"]) == 0
-    assert _refreshes(fake_api) == 2
+    assert _refreshes(fake_api) == 1
     assert "request interrupted; resend" in capsys.readouterr().err
     assert load(fake_ws.url) is not None
 
@@ -200,7 +208,7 @@ def test_unavailable_mid_turn_reports_interrupted_and_reconnects_fresh(
     save(fake_ws.url, {"refreshToken": "coco_cli_RT"})
     assert _run(fake_ws, fake_api, ["hello", "/quit"]) == 0
     assert len(_chats(fake_ws)) == 1
-    assert fake_ws.conns[1]["frames"][0]["type"] == "session_ready"
+    assert len(fake_ws.conns) == 1
     assert _refreshes(fake_api) == 1
     captured = capsys.readouterr()
     assert "there" not in captured.out
@@ -242,7 +250,9 @@ def test_refresh_failure_after_expiry_is_auth(
 
     fake_api.handlers["/api/auth/cli/refresh"] = refresh
     save(fake_ws.url, {"refreshToken": "coco_cli_RT"})
-    assert _run(fake_ws, fake_api, ["hello", "/quit"]) == Exit.AUTH
+    seen: list = []
+    assert _run(fake_ws, fake_api, ["hello", "again", "/quit"], seen) == Exit.AUTH
+    assert seen == ["hello", "again"]  # deferred: the failing refresh comes with the next chat
 
 
 def test_unavailable_persistent_on_resume_is_retried_by_the_next_prompt(
@@ -274,7 +284,7 @@ def test_expired_before_first_frame_reconnects_fresh_and_never_resends(
     assert _run(fake_ws, fake_api, ["hello", "/quit"]) == 0
     assert len(_chats(fake_ws)) == 1
     assert "resend" in capsys.readouterr().err
-    assert fake_ws.conns[1]["frames"] == [{"type": "session_ready"}]
+    assert len(fake_ws.conns) == 1
 
 
 def test_revoke_keeps_a_newer_login_from_another_terminal(
@@ -329,4 +339,4 @@ def test_replayed_session_event_before_close_is_not_a_side_effect(
     assert "request interrupted; resend" in captured.err
     assert "partly run" not in captured.err
     assert "there" not in captured.out
-    assert fake_ws.conns[1]["frames"][0]["type"] == "session_ready"
+    assert len(fake_ws.conns) == 1

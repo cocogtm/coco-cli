@@ -52,6 +52,46 @@ def test_eof_never_approves(drive) -> None:
     assert [f["type"] for f in frames if f["type"] != "chat"] == ["cancel"]
 
 
+def test_eof_at_a_card_ends_within_the_drain_when_the_server_never_acks(
+    fake_ws, fake_api, cfg_home, monkeypatch
+) -> None:
+    import asyncio
+    import json
+    import time
+
+    from coco import repl as repl_mod
+    from coco.authapi import AccessToken
+    from coco.creds import save
+    from coco.repl import Repl
+
+    async def on_chat(ws, _frame: dict) -> None:
+        await ws.send(json.dumps(_needed()))
+
+    async def on_cancel(_ws, _frame: dict) -> None:
+        pass  # a server that never acknowledges the cancel
+
+    monkeypatch.setattr(repl_mod, "_DRAIN", 0.3)
+    fake_ws.on_chat, fake_ws.on_cancel = on_chat, on_cancel
+    save(fake_ws.url, {"refreshToken": "coco_cli_RT"})
+    repl = Repl(
+        fake_ws.url,
+        read_line=lambda _p: (_ for _ in ()).throw(EOFError),
+        access=AccessToken(fake_api.url, "coco_cli_RT"),
+        interactive=True,
+    )
+
+    async def go():
+        try:
+            return await asyncio.wait_for(repl._turn("hello"), 3)
+        finally:
+            await repl._drop()
+
+    started = time.monotonic()
+    assert asyncio.run(go()) is None
+    assert time.monotonic() - started < 2.5
+    assert [f["type"] for c in fake_ws.conns for f in c["frames"] if f["type"] == "cancel"] == ["cancel"]
+
+
 def test_clarify_choice_and_free_text(drive) -> None:
     card = {
         "type": "approval_needed",
