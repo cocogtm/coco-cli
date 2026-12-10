@@ -573,6 +573,7 @@ def test_revoked_close_landing_while_the_prompt_waits_exits_auth_on_quit_and_eof
 ) -> None:
     """The prompt must not stop the loop: the close that arrives during read_line is parsed first."""
     prompting = threading.Event()
+    seen: dict = {}
 
     async def on_chat(ws, _frame: dict) -> None:
         await ws.send(json.dumps({"type": "complete", "conversationId": "C1", "message": "last answer", "seq": 1}))
@@ -589,19 +590,24 @@ def test_revoked_close_landing_while_the_prompt_waits_exits_auth_on_quit_and_eof
             return next(lines)
         except StopIteration:
             prompting.set()
+            client = repl._client  # the run replaces it once it ends
             deadline = time.monotonic() + 3  # a blocked loop never sees the close: bounded, then red
-            while time.monotonic() < deadline and not repl._client.closed:
+            while time.monotonic() < deadline and not client.closed:
                 time.sleep(0.01)
+            seen["closed"] = client.closed  # the loop parsed the close while the prompt waited
             if last is None:
                 raise EOFError
             return last
 
     repl.read_line = read_line
     assert repl.run() == Exit.AUTH
+    repl._prompt_thread.join(5)
+    assert seen["closed"] is True
     captured = capsys.readouterr()
     assert "last answer" in captured.out
     assert "coco login" in captured.err
     assert load(fake_ws.url) is None
+    assert [f["type"] for c in fake_ws.conns for f in c["frames"]].count("chat") == 1  # nothing re-sent
 
 
 def test_reader_never_blocks_on_a_burst_and_a_replaced_client_leaves_no_reader(
@@ -627,11 +633,13 @@ def test_reader_never_blocks_on_a_burst_and_a_replaced_client_leaves_no_reader(
             await _until(lambda: old.closed)
             await repl._open()  # replaces the closed client
             assert repl._client is not old
+            assert not repl._client.closed and old._inbox.empty()  # live replacement, old frames discarded
             return reader.done()
         finally:
             await repl._drop()
 
     assert asyncio.run(go()) is True
+    assert len(fake_ws.conns) == 2
 
 
 @pytest.mark.parametrize("where", ["turn", "connect"])
