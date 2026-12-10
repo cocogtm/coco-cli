@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import threading
+from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
@@ -63,7 +64,10 @@ class _Handler(BaseHTTPRequestHandler):
         for key, value in extra.items():
             self.send_header(str(key), str(value))
         self.end_headers()
-        self.wfile.write(data)
+        try:
+            self.wfile.write(data)
+        except (BrokenPipeError, ConnectionResetError):
+            return  # the client timed out and left; that is expected
 
     do_GET = do_POST = do_PUT = do_DELETE = do_PATCH = _handle  # type: ignore[assignment]
 
@@ -72,13 +76,17 @@ class _Handler(BaseHTTPRequestHandler):
 
 
 class _Server(ThreadingHTTPServer):
+    daemon_threads = False
+    block_on_close = True
+
     def __init__(self, api: _Api) -> None:
         self.api = api
         super().__init__(("127.0.0.1", 0), _Handler)
 
 
-@pytest.fixture
-def fake_api():
+@contextmanager
+def serve_fake_api():
+    """Run the fake API; on exit stop the server and wait for its threads."""
     api = _Api()
     api.handlers["/api/auth/cli/token"] = lambda _req: (
         200,
@@ -100,6 +108,12 @@ def fake_api():
         server.shutdown()
         thread.join(timeout=5)
         server.server_close()
+
+
+@pytest.fixture
+def fake_api():
+    with serve_fake_api() as api:
+        yield api
 
 
 @pytest.fixture
