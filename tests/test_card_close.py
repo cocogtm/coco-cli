@@ -193,3 +193,45 @@ def test_ctrl_c_during_the_herdr_report_never_shows_the_card_prompt(cfg_home) ->
 
     assert asyncio.run(scenario()) == "typed at the chat prompt"
     assert prompts == ["> "]  # the stale card prompt was never drawn
+
+
+def test_empty_line_at_a_cancelled_card_prompt_prints_no_not_sent_notice(cfg_home, capsys) -> None:
+    sent, _calls, shown = _cancelled_card_line("", before_prompt=True, capsys=capsys)
+    assert sent == "chat line"
+    assert "was not sent" not in shown
+
+
+_OPTIONS = {
+    "type": "strategy_options", "cardId": "O1", "prompt": "Pick the first GTM strategy",
+    "options": [{"id": "a", "name": "Alpha", "tagline": "t"}],
+}
+
+
+def test_enter_skips_an_optional_strategy_card_and_the_answer_shows(fake_ws, fake_api, cfg_home, capsys) -> None:
+    async def on_chat(ws, _frame: dict) -> None:
+        await ws.send(json.dumps(_OPTIONS))
+        await ws.send(json.dumps({"type": "token", "content": "the answer"}))
+        await ws.send(json.dumps({"type": "complete", "conversationId": "C1", "message": "the answer"}))
+
+    fake_ws.on_chat = on_chat
+    save(fake_ws.url, {"refreshToken": "coco_cli_RT"})
+    assert _run(fake_ws, fake_api, ["hello", "", "/quit"]) == Exit.OK
+    assert "the answer" in capsys.readouterr().out
+    assert [f for c in fake_ws.conns for f in c["frames"] if f.get("type") == "strategy_pick"] == []
+
+
+def test_reconnect_in_a_started_chat_sends_new_chat_so_no_picker_returns(fake_ws, fake_api, cfg_home) -> None:
+    import asyncio
+
+    save(fake_ws.url, {"refreshToken": "coco_cli_RT"})
+    repl = Repl(fake_ws.url, read_line=lambda _p: "", access=AccessToken(fake_api.url, "coco_cli_RT"))
+    repl.conversation_id = "C1"
+
+    async def go():
+        try:
+            await repl._open()
+        finally:
+            await repl._drop()
+
+    asyncio.run(go())
+    assert fake_ws.conns[0]["frames"][0].get("newChat") is True

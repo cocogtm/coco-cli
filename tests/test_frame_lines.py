@@ -113,3 +113,32 @@ def test_info_frames_print_a_line_and_never_ask_to_answer_in_web(fake_ws, fake_a
     assert "Synced" in captured.err
     assert "[activity_event]" in captured.err  # malformed: old dim label
     assert "in web" not in captured.out + captured.err
+
+
+def test_tool_and_info_lines_start_on_a_new_line_after_streamed_text(fake_ws, fake_api, cfg_home, capsys) -> None:
+    import asyncio
+
+    async def on_chat(ws, _frame: dict) -> None:
+        for frame in (
+            {"type": "token", "content": 'Done - created the task "x".'},
+            {"type": "tool_start", "toolName": "todo", "description": "updating 1 task(s)"},
+            {"type": "token", "content": "More text\n"},
+            {"type": "activity_event", "eventType": "x", "title": "Synced", "description": None},
+            {"type": "complete", "conversationId": "C1", "message": "done"},
+        ):
+            await ws.send(json.dumps(frame))
+
+    fake_ws.on_chat = on_chat
+    save(fake_ws.url, {"refreshToken": "coco_cli_RT"})
+    repl = Repl(fake_ws.url, read_line=lambda _p: "", access=AccessToken(fake_api.url, "coco_cli_RT"))
+
+    async def go():
+        try:
+            await asyncio.wait_for(repl._turn("hi"), 5)
+        finally:
+            await repl._drop()
+
+    asyncio.run(go())
+    captured = capsys.readouterr()
+    assert captured.out.startswith('Done - created the task "x".\nMore text\n')  # one break, no blank line
+    assert "> todo: updating 1 task(s)" in captured.err

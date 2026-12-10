@@ -105,14 +105,35 @@ def redact_obj(value):
     return value
 
 
+_midline = False  # streamed text left the cursor mid-line
+
+
+def _break_line() -> None:
+    """Start the next line when streamed text left the cursor mid-line (never a blank line)."""
+    global _midline
+    if _midline:
+        _midline = False
+        sys.stdout.write("\n")
+        sys.stdout.flush()
+
+
 def out(text: str, end: str = "\n", *, redacted: bool = False) -> None:
+    global _midline
+    if text:
+        _break_line() if end else None
     stream = sys.stdout
-    stream.write(clean(text if redacted else redact_text(text)))
+    shown = clean(text if redacted else redact_text(text))
+    stream.write(shown)
     stream.write(end)
     stream.flush()
+    if end:
+        _midline = False
+    elif shown:
+        _midline = not shown.endswith("\n")
 
 
 def err(text: str) -> None:
+    _break_line()
     stream = sys.stderr
     stream.write(clean(redact_text(text)) + "\n")
     stream.flush()
@@ -185,6 +206,7 @@ def describe(frame: dict, web_url: str = "") -> str | None:
 
 
 def notice(kind: str, line: str | None = None) -> None:
+    _break_line()
     stream = sys.stderr
     label = clean(redact_text(line if line is not None else f"[{kind}]"))
     if stream.isatty():

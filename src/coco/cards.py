@@ -425,8 +425,14 @@ def strategy_options(frame: dict, ask, st: Turn) -> list[dict] | None:
             out(f"     tradeoff: {_r(option['tradeoff'])}")
         if option.get("recommended"):
             out(f"     (recommended: {_r(option.get('whyRecommended'))})")
-    out("  0) something else")
-    pick = _number(ask, "pick: ", 0, len(options))
+    out("  0) something else   (Enter skips this card)")
+    while True:
+        answer = _read(ask, "pick: ")
+        if not answer:  # optional card: skip it so the answer behind it shows
+            st.answered.add(card)
+            return []
+        if (pick := _index(answer, 0, len(options))) is not None:
+            break
     if pick == 0:
         return [strategy_pick_frame(card, CUSTOM, save=False, custom=_nonempty(ask, "your answer: "))]
     return [strategy_pick_frame(card, options[pick - 1]["id"], save=False)]

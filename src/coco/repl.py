@@ -136,6 +136,8 @@ class Repl:
     @staticmethod
     def _not_sent(line: object) -> None:
         shown = str(line)
+        if not shown.strip():  # a bare Enter at the dead prompt is not worth a notice
+            return
         shown = shown[:40] + "\u2026" if len(shown) > 40 else shown
         err(f'(card closed \u2014 "{shown}" was not sent; type it again at > to send it as chat)')
 
@@ -503,7 +505,7 @@ class Repl:
         self._client = WsClient(self.app, self.access)
         resume = self._resume
         self._resume = None
-        new_chat = self._new_chat
+        new_chat = self._new_chat or self.conversation_id is not None  # as the web: no onboarding picker mid-chat
         attempt = 0
         while True:
             try:
