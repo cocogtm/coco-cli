@@ -63,6 +63,7 @@ WRITE_CARDS = frozenset(
 )
 _FULL_PREVIEW = ("full_arguments_preview", "fullArgumentsPreview")
 _MAX_VALUE = 700
+_REPL_COMMANDS = frozenset({"/new", "/open", "/mode", "/attach"})
 
 
 def out(text: str, end: str = "\n") -> None:
@@ -107,6 +108,9 @@ def _read(ask, prompt: str) -> str:
     text = line.strip() if isinstance(line, str) else ""
     if text == "/quit":  # never an answer: cancel the turn, exit from the > prompt
         err("(turn cancelled; type /quit at the > prompt to exit)")
+        raise Abort
+    if text.split(" ", 1)[0] in _REPL_COMMANDS:  # a REPL command is never an answer either
+        err(f"(turn cancelled; type {_clip(text, 40)} at the > prompt)")
         raise Abort
     return text
 
