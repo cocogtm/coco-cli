@@ -117,9 +117,66 @@ def err(text: str) -> None:
     stream.flush()
 
 
-def notice(kind: str) -> None:
+def _text(value) -> str:
+    return value if isinstance(value, str) and value else ""
+
+
+def _size(value) -> str:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        return ""
+    if value < 1024:
+        return f"{value} B"
+    if value < 1024 * 1024:
+        return f"{value / 1024:.1f} KB"
+    return f"{value / (1024 * 1024):.1f} MB"
+
+
+def describe(frame: dict, web_url: str = "") -> str | None:
+    """One short readable line for an activity frame; None when the frame lacks its key fields."""
+    kind = frame.get("type")
+    get = frame.get
+    if kind == "tool_start" and _text(get("toolName")):
+        line = f"> {get('toolName')}"
+        return f"{line}: {get('description')}" if _text(get("description")) else line
+    if kind == "tool_progress" and _text(get("toolName")) and _text(get("line")):
+        return f"  {get('toolName')}: {get('line')}"
+    if kind == "tool_result" and _text(get("toolName")):
+        first = _text(get("result")).strip().split("\n")[0]
+        first = first if len(first) <= 120 else first[:117] + "..."
+        return f"ok {get('toolName')}: {first}" if first else f"ok {get('toolName')}"
+    if kind == "assistant_status" and _text(get("content")):
+        line = get("content")
+        return f"{line} (resets {get('resetsAt')})" if _text(get("resetsAt")) else line
+    if kind == "credit_estimate" and isinstance(get("estimatedCredits"), (int, float)):
+        line = f"~{get('estimatedCredits')} credits"
+        return f"{line}: {get('description')}" if _text(get("description")) else line
+    if kind == "balance_update" and isinstance(get("balance"), (int, float)):
+        return f"Balance: {get('balance')} credits"
+    file = get("file")
+    if kind == "artifact_ready" and isinstance(file, dict) and _text(file.get("displayName")):
+        meta = ", ".join(x for x in (_text(file.get("kind")), _size(file.get("sizeBytes"))) if x)
+        line = f"File ready: {file['displayName']}" + (f" ({meta})" if meta else "")
+        return f"{line} - open in web: {web_url}" if web_url else line
+    if kind == "onboarding_progress" and _text(get("phase")):
+        line = f"Onboarding {get('phase')}"
+        done, total, pct = get("questionsAnswered"), get("totalQuestions"), get("percentComplete")
+        if isinstance(done, int) and isinstance(total, int):
+            line += f": {done}/{total}"
+        return f"{line} ({pct}%)" if isinstance(pct, (int, float)) else line
+    if kind == "onboarding_complete" and _text(get("tier")):
+        credits = get("creditBalance")
+        line = f"Onboarding complete: {get('tier')}"
+        return f"{line}, {credits} credits" if isinstance(credits, (int, float)) else line
+    if kind == "crm_write_decision" and get("state") in ("approved", "denied"):
+        return f"CRM write {get('state')}"
+    if kind == "activity_event" and _text(get("title")):
+        return f"{get('title')}: {get('description')}" if _text(get("description")) else get("title")
+    return None
+
+
+def notice(kind: str, line: str | None = None) -> None:
     stream = sys.stderr
-    label = clean(redact_text(f"[{kind}]"))
+    label = clean(redact_text(line if line is not None else f"[{kind}]"))
     if stream.isatty():
         label = f"\x1b[2m{label}\x1b[0m"
     stream.write(label + "\n")

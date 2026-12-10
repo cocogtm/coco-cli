@@ -11,7 +11,7 @@ import urllib.parse
 from coco import cards, creds, files, herdr
 from coco.authapi import AccessToken, ApiError, ApiTimeout, AuthError, InvalidGrant
 from coco.config import Exit
-from coco.output import err, notice, out
+from coco.output import describe, err, notice, out
 from coco.ws_client import (
     BOOTSTRAP_CARDS,
     AuthRejected,
@@ -708,8 +708,8 @@ class Repl:
                 continue
             if not isinstance(kind, str):
                 continue
-            if kind in cards.DISPLAY or kind == "session":
-                notice(kind)
+            if kind in cards.DISPLAY or kind in cards.INFO or kind == "session":
+                notice(kind, describe(frame, self._card_url(frame)))
             else:
                 self._link(kind, frame)
 
