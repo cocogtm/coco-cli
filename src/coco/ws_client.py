@@ -284,20 +284,23 @@ class WsClient:
         ws = self._ws
         self._ws = None
         pump, self._pump_task = self._pump_task, None
-        if pump is not None:
-            pump.cancel()
-            await asyncio.wait({pump})  # no leaked reader; never raises into a cancelled caller
-        while not self._inbox.empty():
-            self._inbox.get_nowait()  # nothing from a dropped socket is read again
-        if ws is None:
-            return
-        self._record_close(ws)
         try:
-            async with asyncio.timeout(CLOSE_TIMEOUT):
-                await ws.close()
-        except Exception:  # noqa: BLE001, S110 - TimeoutError included: never block on a dead peer
-            pass
-        self._record_close(ws)
+            if pump is not None:
+                pump.cancel()
+                await asyncio.wait({pump})  # no leaked reader; never raises into a cancelled caller
+            while not self._inbox.empty():
+                self._inbox.get_nowait()  # nothing from a dropped socket is read again
+            if ws is None:
+                return
+            self._record_close(ws)
+            try:
+                async with asyncio.timeout(CLOSE_TIMEOUT):
+                    await ws.close()
+            except Exception:  # noqa: BLE001, S110 - TimeoutError included: never block on a dead peer
+                pass
+        finally:
+            if ws is not None:
+                self._record_close(ws)  # a revoked close landing during any await above still counts
 
     @property
     def first_close(self) -> tuple[int | None, str] | None:

@@ -768,3 +768,74 @@ def test_protocol_error_while_cancelling_drops_the_socket_so_a_stale_complete_ne
     captured = capsys.readouterr()
     assert "second answer" in captured.out
     assert "STALE" not in captured.out
+
+
+def test_a_revoked_close_arriving_during_close_survives_ctrl_c_in_close() -> None:
+    protocol = SimpleNamespace(close_rcvd=None)
+    ws = SimpleNamespace(state=SimpleNamespace(name="CLOSING"), close_code=None, close_reason=None,
+                         protocol=protocol)
+
+    async def go():
+        client = WsClient("http://x", None)
+        client._ws = ws
+        client._pump_task = asyncio.ensure_future(asyncio.sleep(3600))
+        closing = asyncio.ensure_future(client.close())
+        await asyncio.sleep(0)  # the first snapshot saw nothing; close() now waits on the pump
+        protocol.close_rcvd = Close(4401, "CLI login revoked")  # the revoke lands during that wait
+        closing.cancel()  # Ctrl-C
+        try:
+            await closing
+        except asyncio.CancelledError:
+            pass
+        return client._first_close
+
+    assert asyncio.run(go()) == (4401, "CLI login revoked")
+
+
+def test_sigint_during_the_credentials_delete_still_deletes_and_exits_auth(
+    fake_ws, fake_api, cfg_home, capsys, monkeypatch
+) -> None:
+    fake_ws.on_chat = _drop_after(
+        {"type": "complete", "conversationId": "C1", "message": "last answer"}, 4401, "CLI login revoked"
+    )
+    save(fake_ws.url, {"refreshToken": "coco_cli_RT"})
+    repl = _repl(fake_ws, fake_api)
+    real_delete = creds.delete
+
+    def delete_after_ctrl_c(*args, **kwargs):
+        os.kill(os.getpid(), signal.SIGINT)  # Ctrl-C lands inside the teardown
+        return real_delete(*args, **kwargs)
+
+    monkeypatch.setattr(creds, "delete", delete_after_ctrl_c)
+    lines = iter(["hello", "/quit"])
+
+    def read_line(_prompt):
+        line = next(lines)
+        if line == "/quit":
+            time.sleep(0.3)  # the close behind the answer lands first
+        return line
+
+    repl.read_line = read_line
+    assert repl.run() == Exit.AUTH
+    assert load(fake_ws.url) is None
+    assert "coco login" in capsys.readouterr().err
+
+
+def test_ctrl_c_in_herdr_release_never_skips_the_hint_or_the_delete(
+    fake_ws, fake_api, cfg_home, capsys, monkeypatch
+) -> None:
+    save(fake_ws.url, {"refreshToken": "coco_cli_RT"})
+    repl = _repl(fake_ws, fake_api)
+    repl._revoked_seen = True
+
+    def slow_release():
+        raise KeyboardInterrupt  # Ctrl-C while `herdr pane release` waits
+
+    def eof(_prompt):
+        raise EOFError
+
+    repl.read_line = eof
+    monkeypatch.setattr(repl_mod.herdr, "release", slow_release)
+    assert repl.run() == Exit.AUTH
+    assert "coco login" in capsys.readouterr().err
+    assert load(fake_ws.url) is None

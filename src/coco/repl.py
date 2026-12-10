@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import signal
 import sys
 import threading
 import urllib.parse
@@ -223,15 +224,30 @@ class Repl:
             pass
         finally:
             try:
-                code = self._finish(code)
-            except KeyboardInterrupt:  # the hint is printed before the first interruptible step
+                code = self._shielded_finish(code)
+            except KeyboardInterrupt:  # off the main thread nothing can be shielded
                 code = Exit.AUTH if self._revoked_seen else code
         return code
 
+    def _shielded_finish(self, code: int) -> int:
+        """Teardown ignores Ctrl-C: the hint, the credentials delete and herdr.release all run."""
+        try:
+            old = signal.signal(signal.SIGINT, signal.SIG_IGN)
+        except ValueError:  # not the main thread
+            return self._finish(code)
+        try:
+            return self._finish(code)
+        finally:
+            signal.signal(signal.SIGINT, old)
+
     def _finish(self, code: int) -> int:
-        client = self._client
-        self._absorb(client)
-        herdr.release()
+        try:
+            return self._finish_session(code)
+        finally:
+            herdr.release()  # last: a slow herdr must not delay the hint or the delete
+
+    def _finish_session(self, code: int) -> int:
+        self._absorb(self._client)
         if not self._revoked_seen:
             return code
         if not self._hinted:
