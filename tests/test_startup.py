@@ -16,7 +16,7 @@ from coco.repl import Repl
     "conversation,commands,ready,chat",
     [
         (None, [], {"type": "session_ready", "newChat": True}, {"startNew": True}),
-        ("C9", [], {"type": "session_ready"}, {"conversationId": "C9"}),
+        ("C9", [], {"type": "session_ready", "newChat": True}, {"conversationId": "C9"}),
         (None, ["/open C9"], {"type": "session_ready", "newChat": True},
          {"conversationId": "C9"}),
     ],

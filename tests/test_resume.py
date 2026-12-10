@@ -9,7 +9,7 @@ from coco.creds import save
 from coco.repl import Repl
 
 _CHAT = {"type": "chat", "conversationId": "C1", "message": "message 2"}
-_RESUME = {"type": "resume", "session_token": "S1", "last_seq": 3}
+_RESUME = {"type": "resume", "session_token": "S1", "last_seq": 3, "newChat": True}
 
 
 def test_resume_after_idle_close(fake_ws, fake_api, cfg_home, capsys) -> None:
