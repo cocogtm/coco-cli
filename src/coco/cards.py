@@ -25,6 +25,7 @@ from coco.ws_client import (
 LINK_FIRST = frozenset(
     {"belief_review", "meta_review", "multi_select_card", "composite_card"}
 )
+INFO = frozenset({"crm_write_decision", "activity_event"})  # info only: nothing to answer
 DISPLAY = frozenset(
     {
         "container_session",
