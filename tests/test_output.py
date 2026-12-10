@@ -33,3 +33,57 @@ def test_redact_approval_quoted_secret_keys_in_prose() -> None:
 def test_redact_approval_quoted_keys_and_url_code_in_prose() -> None:
     got = redact_approval('Body: {"password":"hunter2"} then /cb?code=abc123&state=s')
     assert "hunter2" not in got and "abc123" not in got and "state=s" in got
+
+
+def test_redact_approval_bare_code_keys_only() -> None:
+    got = redact_approval(
+        {"code": "abc", "auth_code": "a", "codeVerifier": "v", "statusCode": 200,
+         "exit_code": 1, "errorCode": "E", "country_code": "DE"}
+    )
+    assert got == {"code": "[redacted]", "auth_code": "[redacted]", "codeVerifier": "[redacted]",
+                   "statusCode": 200, "exit_code": 1, "errorCode": "E", "country_code": "DE"}
+
+
+def test_redact_approval_text_form_code_keys() -> None:
+    cases = [
+        "code=SECRETX&grant_type=authorization_code",
+        'Body: {"code":"SECRETX"}',
+        "Body: {'code': 'SECRETX'}",
+        'x {"auth_code": "SECRETX", "authorization_code":"SECRETX"}',
+        "GET /cb?state=s&code=SECRETX",
+    ]
+    for text in cases:
+        shown = redact_approval(text)
+        assert "SECRETX" not in shown and "[redacted]" in shown, text
+    keep = 'statusCode=200 "statusCode": 200 exit_code=1 errorCode=E1 country_code=US grant_type=authorization_code'
+    assert redact_approval(keep) == keep
+
+
+def test_approval_preview_redacts_text_form_code() -> None:
+    from coco import cards
+
+    frame = {"type": "approval_needed", "toolName": "api_call", "description": "d",
+             "payload": {"type": "api_call",
+                         "full_arguments_preview": 'POST /token\nBody: {"code":"SECRETX"}\ncode=SECRETX&statusCode=200'}}
+    shown = "\n".join(cards._approval_lines(frame))
+    assert "SECRETX" not in shown and "statusCode=200" in shown
+
+
+def test_approval_preview_redacts_url_comma_and_escaped_json_codes() -> None:
+    from coco import cards
+
+    for preview in (
+        "GET /cb?code=,EXAMPLE&state=s",
+        'Body: "{\\"code\\":\\"abc123\\"}"',
+        'Body: {\\\\\\"code\\\\\\":\\\\\\"abc123\\\\\\"}',
+        "Body: {'code': 'abc123'} code:abc123",
+    ):
+        frame = {"type": "approval_needed", "toolName": "api_call", "description": "d",
+                 "payload": {"type": "api_call", "full_arguments_preview": preview}}
+        shown = "\n".join(cards._approval_lines(frame))
+        assert "EXAMPLE" not in shown and "abc123" not in shown, preview
+    keep = {"type": "approval_needed", "toolName": "api_call", "description": "d",
+            "payload": {"type": "api_call", "full_arguments_preview":
+                        '{\\"statusCode\\":200} errorCode=E1 country_code=US'}}
+    assert "statusCode" in "\n".join(cards._approval_lines(keep))
+    assert "errorCode=E1 country_code=US" in "\n".join(cards._approval_lines(keep))

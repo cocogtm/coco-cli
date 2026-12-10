@@ -25,6 +25,7 @@ def redact_text(text: str) -> str:
 
 _CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
 _KEY = re.compile(r"(?i)(?:api[_-]?key|authorization|bearer|cookie|password|secret|session|token|verifier)")
+_KEY_EXACT = re.compile(r"(?i)^(?:auth(?:orization)?[_-]?)?code$")  # bare code only: a substring hit eats statusCode
 _VALUE = re.compile(
     r"(?i)\b(api[_-]?key|access[_-]?token|refresh[_-]?token|password|secret|session[_-]?token"
     r"|token)\b[\"']?\s*[:=]\s*[\"']?[^\"',\s}]+"
@@ -36,7 +37,9 @@ _HEADER = re.compile(
 _SECRET_ASSIGN = re.compile(
     r"(?i)\b(code[_-]?verifier|refresh[_-]?token)\b[\"']?(\s*[:=]\s*)[\"']?[^\"',;\s}]+"
 )
-_URL_CODE = re.compile(r"(?i)([?&]code)=[^&\s\"']+")
+_CODE_ASSIGN = re.compile(  # exact keys only: the lookbehind keeps statusCode / exit_code / country_code
+    r"(?i)((?<![\w-])(?:auth(?:orization)?[_-]?)?code[\\\"']*\s*[:=]\s*[\\\"']*)[^&#\s\\\"'}]+"
+)
 _COOKIE = re.compile(
     r"(?i)\b(cookie|session(?:id|[_-]?token)?|sid|csrf(?:[_-]?token)?|xsrf(?:[_-]?token)?)\b"
     r"\s*=\s*[\"']?[^'\";,\s}]+"
@@ -52,7 +55,7 @@ def redact_approval(value):
     """Mirror the web approval card: sensitive keys and key=value text become [redacted]."""
     if isinstance(value, dict):
         return {
-            key: "[redacted]" if _KEY.search(str(key)) else redact_approval(item)
+            key: "[redacted]" if _KEY.search(str(key)) or _KEY_EXACT.match(str(key)) else redact_approval(item)
             for key, item in value.items()
         }
     if isinstance(value, list):
@@ -67,7 +70,7 @@ def redact_approval(value):
         text = _VALUE.sub(lambda m: f"{m.group(1)}=[redacted]", text)
         text = _SECRET_ASSIGN.sub(lambda m: f"{m.group(1)}=[redacted]", text)
         text = _CLI_TOKEN.sub("[redacted]", text)
-        text = _URL_CODE.sub(lambda m: f"{m.group(1)}=[redacted]", text)
+        text = _CODE_ASSIGN.sub(lambda m: f"{m.group(1)}[redacted]", text)
         return _COOKIE.sub(lambda m: f"{m.group(1)}=[redacted]", text)
     return value
 
