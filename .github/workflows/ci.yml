@@ -5,9 +5,10 @@ on:
     branches: [main]
 jobs:
   test:
-    # Default: self-hosted coco-ci. Override back to hosted with
-    # CI_RUNS_ON='"ubuntu-latest"' (same switch as claude-swarm / flowsprite).
-    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '["self-hosted","coco-ci"]') }}
+    # Default: GitHub-hosted. The repo is public, so fork PRs must never reach
+    # a self-hosted runner. Override with a JSON repo variable, for example
+    # CI_RUNS_ON='["self-hosted","coco-ci"]' (trusted, private use only).
+    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"ubuntu-latest"') }}
     timeout-minutes: 15
     env:
       TZ: UTC

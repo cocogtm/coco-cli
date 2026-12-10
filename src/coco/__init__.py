@@ -1,3 +1,6 @@
 """Coco terminal client."""
 
-__version__ = "0.1.0"
+from importlib.metadata import version
+
+# Single source: the version in pyproject.toml, read from the installed package.
+__version__ = version("joinco")
