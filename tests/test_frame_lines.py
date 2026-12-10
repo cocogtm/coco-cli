@@ -25,8 +25,8 @@ FRAMES = [
         f"File ready: leads.csv (artifact, 2.0 KB) - open in web: {URL}",
     ),
     (
-        {"type": "onboarding_progress", "phase": "icp", "questionsAnswered": 2, "totalQuestions": 5, "percentComplete": 40},
-        "Onboarding icp: 2/5 (40%)",
+        {"type": "onboarding_progress", "phase": 1, "questionsAnswered": 2, "totalQuestions": 5, "percentComplete": 40},
+        "Onboarding step 1: 2/5 (40%)",
     ),
     ({"type": "onboarding_complete", "tier": "pro", "creditBalance": 100}, "Onboarding complete: pro, 100 credits"),
     ({"type": "crm_write_decision", "taskId": "t1", "state": "denied"}, "CRM write denied"),
@@ -48,10 +48,41 @@ def test_long_tool_result_is_cut_to_one_short_line() -> None:
 @pytest.mark.parametrize("frame", [{"type": t} for t in (f["type"] for f, _ in FRAMES)] + [
     {"type": "artifact_ready", "file": "nope"},
     {"type": "balance_update", "balance": "lots"},
+    {"type": "balance_update", "balance": True},
+    {"type": "credit_estimate", "estimatedCredits": "5"},
+    {"type": "onboarding_progress", "phase": "icp"},
+    {"type": "onboarding_progress", "phase": True},
     {"type": "crm_write_decision", "state": "maybe"},
 ])
 def test_malformed_frame_gives_none_so_caller_falls_back(frame) -> None:
     assert describe(frame, URL) is None
+
+
+def test_numeric_fields_follow_the_contract() -> None:
+    assert describe({"type": "onboarding_progress", "phase": 1.0, "questionsAnswered": True, "totalQuestions": 10, "percentComplete": "40"}) == "Onboarding step 1.0"
+    assert describe({"type": "balance_update", "balance": 1.5}) == "Balance: 1.5 credits"
+    assert describe({"type": "onboarding_complete", "tier": "pro", "creditBalance": True}) == "Onboarding complete: pro"
+    frame = {"type": "artifact_ready", "file": {"displayName": "a", "sizeBytes": 2048.0}}
+    assert describe(frame) == "File ready: a (2.0 KB)"
+    assert describe({**frame, "file": {"displayName": "a", "sizeBytes": True}}) == "File ready: a"
+
+
+SECRETS = [
+    ({"type": "tool_result", "toolName": "t", "result": "access_token=abc123secret"}, "abc123secret"),
+    ({"type": "tool_result", "toolName": "t", "result": '{"password": "hunter2xyz", "ok": 1}'}, "hunter2xyz"),
+    ({"type": "tool_progress", "toolName": "t", "line": "password=hunter2xyz"}, "hunter2xyz"),
+    ({"type": "tool_start", "toolName": "t", "description": "api_key=hunter2xyz"}, "hunter2xyz"),
+    ({"type": "assistant_status", "content": "token=hunter2xyz"}, "hunter2xyz"),
+    ({"type": "credit_estimate", "estimatedCredits": 1, "description": "secret=hunter2xyz"}, "hunter2xyz"),
+    ({"type": "activity_event", "title": "password=hunter2xyz", "description": "secret=hunter2xyz"}, "hunter2xyz"),
+    ({"type": "artifact_ready", "file": {"displayName": "password=hunter2xyz"}}, "hunter2xyz"),
+]
+
+
+@pytest.mark.parametrize(("frame", "secret"), SECRETS)
+def test_server_text_is_redacted(frame, secret) -> None:
+    line = describe(frame)
+    assert line is not None and secret not in line and "[redacted]" in line
 
 
 def test_info_frames_print_a_line_and_never_ask_to_answer_in_web(fake_ws, fake_api, cfg_home, capsys) -> None:
