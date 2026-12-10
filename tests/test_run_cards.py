@@ -92,3 +92,46 @@ def test_stop_run_without_active_run_says_so(drive, fake_api, capsys) -> None:
     drive([], ["/stop-run"], replies=0)
     assert "No active run." in capsys.readouterr().out
     assert [c for c in _grant_calls(fake_api) if c[0] == "POST"] == []
+
+
+def _list(fake_api, proposed) -> None:
+    fake_api.handlers["/api/run-grants"] = lambda _r: (200, {"active": None, "proposed": proposed})
+    fake_api.handlers["/api/run-grants/G1/approve"] = lambda _r: (200, {"grant": _GRANT})
+
+
+def test_run_approval_without_grant_id_uses_the_single_proposed_grant(drive, fake_api) -> None:
+    _list(fake_api, [_GRANT])
+    drive([{"type": "run_approval_needed", "conversationId": "C1"}], ["a"], replies=0)
+    calls = _grant_calls(fake_api)
+    assert calls[0][:2] == ("GET", "/api/run-grants?conversationId=C1")
+    assert calls[1] == ("POST", "/api/run-grants/G1/approve", {"planDigest": _DIGEST})
+
+
+def test_run_approval_without_grant_id_uses_the_repl_conversation(drive, fake_api) -> None:
+    _list(fake_api, [_GRANT])
+    drive([{"type": "run_approval_needed"}], ["a"], replies=0)
+    assert _grant_calls(fake_api)[0][:2] == ("GET", "/api/run-grants?conversationId=C1")
+
+
+def test_run_approval_ambiguous_or_empty_proposals_link_to_web(drive, fake_api, capsys) -> None:
+    _list(fake_api, [_GRANT, {**_GRANT, "id": "G2"}])
+    drive([{"type": "run_approval_needed", "conversationId": "C1"}], [], replies=0)
+    assert [c for c in _grant_calls(fake_api) if c[0] == "POST"] == []
+    assert "open in web" in capsys.readouterr().out
+
+
+def test_card_text_drops_terminal_escapes_and_unchanged_values_round_trip(drive, fake_api, capsys) -> None:
+    evil = "Ac\x1b[2Jme"
+    profile = {**_PROFILE, "company": evil}
+    _c, frames, prompts, _s = drive([{**_SCRAPE, "profile": profile}], ["e"] + [""] * 7)
+    assert frames[-1]["profile"]["company"] == evil  # sent as the server gave it
+    assert not any("\x1b" in p for p in prompts)
+    assert "\x1b" not in capsys.readouterr().out
+
+
+def test_run_approval_detail_and_grant_text_drop_escapes(drive, fake_api, capsys) -> None:
+    grant = {**_GRANT, "summary": "Go\x1b[31m", "expiresAt": "now\x07"}
+    fake_api.handlers["/api/run-grants/G1/approve"] = lambda _r: (409, {"detail": "bad\x1b[2Jcode"})
+    drive([{**_RUN, "grant": grant}], ["a"], replies=0)
+    captured = capsys.readouterr()
+    assert "\x1b" not in captured.out + captured.err and "\x07" not in captured.out

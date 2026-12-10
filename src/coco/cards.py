@@ -12,7 +12,7 @@ import urllib.parse
 from dataclasses import dataclass, field
 
 from coco.authapi import ApiError, AuthError
-from coco.output import err, redact_approval
+from coco.output import clean, err, redact_approval
 from coco.output import out as _out
 from coco.ws_client import (
     approval_response_frame,
@@ -94,8 +94,8 @@ def _s(value: object) -> str:
 
 
 def _r(value: object) -> str:
-    """Redact a server field on its own, before any display prefix hides a JSON start."""
-    return _s(redact_approval(_s(value)))
+    """Redact a server field on its own, before any display prefix hides a JSON start; drop control chars."""
+    return clean(_s(redact_approval(_s(value))))
 
 
 def _index(answer: str, low: int, high: int) -> int | None:
@@ -516,7 +516,7 @@ def _grant_call(api, method: str, path: str, body: dict | None = None, query: di
     except AuthError:
         err("run grant: sign-in expired or revoked; run `coco login`")
     except ApiError as exc:
-        err(f"run grant: {_clip(str(exc), 200)}")
+        err(f"run grant: {_clip(clean(str(exc)), 200)}")
     return None
 
 
@@ -529,19 +529,22 @@ def run_approval_needed(frame: dict, ask, st: Turn, api=None, conversation_id=No
     """Answered over REST: the frame never blocks the turn, so this sends no WebSocket frame."""
     grant = frame.get("grant") if isinstance(frame.get("grant"), dict) else {}
     gid = frame.get("grantId") if _ids(frame.get("grantId")) else grant.get("id")
-    if not _ids(gid) or api is None:
+    if api is None:
         return None
-    if gid in st.answered:
+    if _ids(gid) and gid in st.answered:
         return []
     digest = grant.get("planDigest")
-    if not isinstance(digest, str) or not digest:
+    if not _ids(gid) or not isinstance(digest, str) or not digest:
         conv = frame.get("conversationId") if _ids(frame.get("conversationId")) else conversation_id
         listed = _grants(api, conv) if _ids(conv) else None
-        found = [g for g in (listed or {}).get("proposed") or [] if isinstance(g, dict) and g.get("id") == gid]
-        if not found or not isinstance(found[0].get("planDigest"), str):
+        proposed = [g for g in (listed or {}).get("proposed") or [] if isinstance(g, dict) and _ids(g.get("id"))]
+        found = [g for g in proposed if g["id"] == gid] if _ids(gid) else proposed
+        if len(found) != 1 or not isinstance(found[0].get("planDigest"), str) or not found[0]["planDigest"]:
             return None
         grant = found[0]
-        digest = grant["planDigest"]
+        gid, digest = grant["id"], grant["planDigest"]
+        if gid in st.answered:
+            return []
     out(f"RUN APPROVAL  {_r(grant.get('summary'))}")
     for action in grant.get("actions") or []:
         if isinstance(action, dict):
