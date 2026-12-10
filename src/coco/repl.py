@@ -295,8 +295,6 @@ class Repl:
                         break
                     if text == "/new":
                         self.conversation_id = None
-                        self._owed = None
-                        self._owed_first = False
                         self._started = False
                         self.mode = None
                         out("new conversation")
@@ -368,6 +366,12 @@ class Repl:
             self._handle_close(*first)
 
     async def _turn(self, text: str) -> int | None:
+        if self._owed is not None or self._owed_first:
+            # a cancelled turn's late complete would end this one on a reused socket: start on a fresh one
+            if self._owed_first and not self.conversation_id:
+                self._started = False  # the cancelled first chat never started a conversation: this one must
+            self._owed, self._owed_first, self._resume = None, False, None
+            await self._drop()
         frame = self._chat_frame(text)
         self._new_chat = bool(frame.get("startNew"))
         self._first_chat = self._new_chat

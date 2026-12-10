@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
 
 import pytest
 
@@ -362,17 +363,67 @@ def test_stale_complete_of_cancelled_first_turn_is_dropped(cfg_home) -> None:
     assert repl.conversation_id == "B"
 
 
-def test_new_after_cancelled_first_turn_keeps_next_complete(cfg_home) -> None:
-    frames = iter([{"type": "cancelled"}, {"type": "complete", "conversationId": "A", "message": "x"},
-                   {"type": "complete", "conversationId": "B", "message": "ok"}])
+def test_new_after_a_cancelled_first_turn_never_adopts_the_late_complete(
+    fake_ws, fake_api, cfg_home, capsys
+) -> None:
+    """Cancel A, /new, chat B: A's late complete must not end B's turn or become its conversation."""
+    import time
 
-    class Stub:
-        async def recv(self) -> dict:
-            return next(frames)
+    state = {"n": 0}
 
-    repl = Repl("http://127.0.0.1:1", read_line=_read([]))
-    repl._client = Stub()  # type: ignore[assignment]
-    asyncio.run(repl._read_until_end())  # first turn cancelled; flag set
-    asyncio.run(repl._read_until_end())  # /new turn: A's late complete adopted, flag cleared
-    asyncio.run(repl._read_until_end())
+    async def on_chat(ws, _frame: dict) -> None:
+        state["n"] += 1
+        if state["n"] == 1:
+            await ws.send(json.dumps({"type": "cancelled"}))  # first turn cancelled: no id known yet
+            await asyncio.sleep(0.1)
+            try:
+                await ws.send(json.dumps({"type": "complete", "conversationId": "A", "message": "answer A"}))
+            except Exception:  # noqa: BLE001, S110 - the socket is gone once /new drops it
+                pass
+        else:
+            await ws.send(json.dumps({"type": "complete", "conversationId": "B", "message": "answer B"}))
+
+    fake_ws.on_chat = on_chat
+    save(fake_ws.url, {"refreshToken": "coco_cli_RT"})
+    lines = iter(["hello", "/new", "again", "/quit"])
+
+    def read_line(_prompt: str) -> str:
+        line = next(lines)
+        if line == "/new":
+            time.sleep(0.3)  # A's late complete is on the wire before the user moves on
+        return line
+
+    repl = Repl(fake_ws.url, read_line=read_line, access=AccessToken(fake_api.url, "coco_cli_RT"))
+    assert repl.run() == 0
+    out = capsys.readouterr().out
+    assert "answer B" in out
+    assert "answer A" not in out
     assert repl.conversation_id == "B"
+
+
+def test_chat_after_a_cancelled_first_turn_starts_a_new_conversation(fake_ws, fake_api, cfg_home) -> None:
+    state = {"n": 0}
+
+    async def on_chat(ws, _frame: dict) -> None:
+        state["n"] += 1
+        if state["n"] == 1:
+            await ws.send(json.dumps({"type": "cancelled"}))  # no conversation id yet
+        else:
+            await ws.send(json.dumps({"type": "complete", "conversationId": "B", "message": "answer B"}))
+
+    fake_ws.on_chat = on_chat
+    save(fake_ws.url, {"refreshToken": "coco_cli_RT"})
+    lines = iter(["hello", "again", "/quit"])
+
+    def read_line(_prompt: str) -> str:
+        line = next(lines)
+        if line == "again":
+            time.sleep(0.3)
+        return line
+
+    repl = Repl(fake_ws.url, read_line=read_line, access=AccessToken(fake_api.url, "coco_cli_RT"))
+    assert repl.run() == 0
+    assert len(fake_ws.conns) == 2  # A's socket is retired; B talks on a fresh one
+    frames = fake_ws.conns[1]["frames"]
+    assert next(f for f in frames if f["type"] == "chat" and f["message"] == "again").get("startNew")
+    assert next(f for f in frames if f["type"] == "session_ready").get("newChat")  # the handshake too

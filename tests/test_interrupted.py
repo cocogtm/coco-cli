@@ -839,3 +839,82 @@ def test_ctrl_c_in_herdr_release_never_skips_the_hint_or_the_delete(
     assert repl.run() == Exit.AUTH
     assert "coco login" in capsys.readouterr().err
     assert load(fake_ws.url) is None
+
+
+def test_chat_after_a_cancel_in_the_same_conversation_ignores_the_late_complete(
+    fake_ws, fake_api, cfg_home, capsys
+) -> None:
+    state = {"n": 0}
+
+    async def on_chat(ws, _frame: dict) -> None:
+        state["n"] += 1
+        if state["n"] == 1:
+            await ws.send(json.dumps({"type": "token", "content": "A ", "seq": 1}))
+            return
+        await asyncio.sleep(0.6)  # B answers after A's late complete would have arrived
+        await ws.send(json.dumps({"type": "complete", "conversationId": "C1", "message": "B text", "seq": 1}))
+
+    async def on_cancel(ws, _frame: dict) -> None:
+        await ws.send(json.dumps({"type": "cancelled"}))
+        asyncio.get_running_loop().call_later(
+            0.3, lambda: asyncio.ensure_future(
+                ws.send(json.dumps({"type": "complete", "conversationId": "C1", "message": "A late"}))
+            )
+        )
+
+    fake_ws.on_chat = on_chat
+    fake_ws.on_cancel = on_cancel
+    save(fake_ws.url, {"refreshToken": "coco_cli_RT"})
+    repl = _repl(fake_ws, fake_api)
+    repl.conversation_id, repl._started = "C1", True
+
+    async def go():
+        task = asyncio.ensure_future(repl._turn("A"))
+        await asyncio.sleep(0.6)
+        task.cancel()
+        assert await asyncio.wait_for(task, 5) is None
+        try:
+            await asyncio.wait_for(repl._turn("B"), 5)
+        finally:
+            await repl._drop()
+
+    asyncio.run(go())
+    out = capsys.readouterr().out
+    assert "B text" in out and "A late" not in out
+    assert repl.conversation_id == "C1"
+    chats = [(i, f.get("conversationId")) for i, c in enumerate(fake_ws.conns) for f in c["frames"] if f["type"] == "chat"]
+    assert chats == [(0, "C1"), (1, "C1")]  # B on a fresh socket, same conversation
+
+
+def test_protocol_error_cancelling_the_first_chat_restarts_the_conversation(
+    fake_ws, fake_api, cfg_home
+) -> None:
+    async def on_cancel(ws, _frame: dict) -> None:
+        await ws.send("not json")
+
+    save(fake_ws.url, {"refreshToken": "coco_cli_RT"})
+
+    async def on_chat(ws, _frame: dict) -> None:
+        await ws.send(json.dumps({"type": "token", "content": "hi ", "seq": 1}))
+
+    fake_ws.on_chat = on_chat
+    fake_ws.on_cancel = on_cancel
+    repl = _repl(fake_ws, fake_api)
+
+    async def run():
+        task = asyncio.ensure_future(repl._turn("hello"))
+        await asyncio.sleep(0.6)
+        task.cancel()
+        assert await asyncio.wait_for(task, 5) is None
+        assert repl._client is None
+        fake_ws.on_chat = lambda ws, _f: ws.send(
+            json.dumps({"type": "complete", "conversationId": "C1", "message": "ok", "seq": 1})
+        )
+        try:
+            await asyncio.wait_for(repl._turn("again"), 5)
+        finally:
+            await repl._drop()
+
+    asyncio.run(run())
+    chats = [f for c in fake_ws.conns for f in c["frames"] if f["type"] == "chat"]
+    assert [bool(f.get("startNew")) for f in chats] == [True, True]
