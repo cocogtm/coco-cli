@@ -370,3 +370,10 @@ def test_clarify_choice_json_credential_redacted(drive, capsys) -> None:
             "toolArgs": {"choices": ['{"password": "jsonhunter9"}', "b"]}}
     drive([card], ["2"])
     assert "jsonhunter9" not in capsys.readouterr().out
+
+
+def test_quit_at_clarify_cancels_the_turn_never_answers(drive, capsys) -> None:
+    card = {"type": "approval_needed", "taskId": "T9", "toolName": "clarify", "description": "q"}
+    _c, frames, _p, _s = drive([card], ["/quit"])
+    assert [f["type"] for f in frames if f["type"] != "chat"] == ["cancel"]
+    assert "type /quit at the > prompt" in capsys.readouterr().err

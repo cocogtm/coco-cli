@@ -25,6 +25,7 @@ def redact_text(text: str) -> str:
 
 _CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
 _KEY = re.compile(r"(?i)(?:api[_-]?key|authorization|bearer|cookie|password|secret|session|token|verifier)")
+_KEY_EXACT = re.compile(r"(?i)^(?:auth(?:orization)?[_-]?)?code$")  # bare code only: a substring hit eats statusCode
 _VALUE = re.compile(
     r"(?i)\b(api[_-]?key|access[_-]?token|refresh[_-]?token|password|secret|session[_-]?token"
     r"|token)\b[\"']?\s*[:=]\s*[\"']?[^\"',\s}]+"
@@ -52,7 +53,7 @@ def redact_approval(value):
     """Mirror the web approval card: sensitive keys and key=value text become [redacted]."""
     if isinstance(value, dict):
         return {
-            key: "[redacted]" if _KEY.search(str(key)) else redact_approval(item)
+            key: "[redacted]" if _KEY.search(str(key)) or _KEY_EXACT.match(str(key)) else redact_approval(item)
             for key, item in value.items()
         }
     if isinstance(value, list):
