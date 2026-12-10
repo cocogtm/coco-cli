@@ -37,7 +37,9 @@ _HEADER = re.compile(
 _SECRET_ASSIGN = re.compile(
     r"(?i)\b(code[_-]?verifier|refresh[_-]?token)\b[\"']?(\s*[:=]\s*)[\"']?[^\"',;\s}]+"
 )
-_URL_CODE = re.compile(r"(?i)([?&]code)=[^&\s\"']+")
+_CODE_ASSIGN = re.compile(  # exact keys only: the lookbehind keeps statusCode / exit_code / country_code
+    r"(?i)((?<![\w-])(?:auth(?:orization)?[_-]?)?code[\\\"']*\s*[:=]\s*[\\\"']*)[^&#\s\\\"'}]+"
+)
 _COOKIE = re.compile(
     r"(?i)\b(cookie|session(?:id|[_-]?token)?|sid|csrf(?:[_-]?token)?|xsrf(?:[_-]?token)?)\b"
     r"\s*=\s*[\"']?[^'\";,\s}]+"
@@ -68,7 +70,7 @@ def redact_approval(value):
         text = _VALUE.sub(lambda m: f"{m.group(1)}=[redacted]", text)
         text = _SECRET_ASSIGN.sub(lambda m: f"{m.group(1)}=[redacted]", text)
         text = _CLI_TOKEN.sub("[redacted]", text)
-        text = _URL_CODE.sub(lambda m: f"{m.group(1)}=[redacted]", text)
+        text = _CODE_ASSIGN.sub(lambda m: f"{m.group(1)}[redacted]", text)
         return _COOKIE.sub(lambda m: f"{m.group(1)}=[redacted]", text)
     return value
 

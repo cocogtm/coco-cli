@@ -408,6 +408,7 @@ def test_whoami_keeps_token_claims_when_settings_fail(fake_api, cfg_home, capsys
     assert captured.out.splitlines() == [fake_api.url, "sub: u-1", "org_id: o-1"]
     assert captured.err == ""
 
+
 def test_whoami_invalid_grant_survives_unwritable_creds_store(fake_api, cfg_home, capsys, monkeypatch) -> None:
     app = fake_api.url
     save(app, {"refreshToken": "coco_cli_abc", "loginId": "L1", "name": "ada"})
