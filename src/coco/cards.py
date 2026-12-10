@@ -8,19 +8,22 @@ Nothing here answers for the user: no default, no approve-all, no mode-dependent
 from __future__ import annotations
 
 import json
+import urllib.parse
 from dataclasses import dataclass, field
 
-from coco.output import err, redact_approval
+from coco.authapi import ApiError, AuthError
+from coco.output import clean, err, redact_approval
 from coco.output import out as _out
 from coco.ws_client import (
     approval_response_frame,
     choice_response_frame,
+    scrape_review_frame,
     strategy_pick_frame,
     text_response_frame,
 )
 
 LINK_FIRST = frozenset(
-    {"belief_review", "meta_review", "multi_select_card", "composite_card", "scrape_confirm"}
+    {"belief_review", "meta_review", "multi_select_card", "composite_card"}
 )
 DISPLAY = frozenset(
     {
@@ -63,7 +66,9 @@ WRITE_CARDS = frozenset(
 )
 _FULL_PREVIEW = ("full_arguments_preview", "fullArgumentsPreview")
 _MAX_VALUE = 700
-_REPL_COMMANDS = frozenset({"/new", "/open", "/mode", "/attach"})
+INTERACTIVE_ONLY = frozenset({"scrape_confirm", "run_approval_needed"})  # no TTY: link, no answer
+_REPL_COMMANDS = frozenset({"/new", "/open", "/mode", "/attach", "/stop-run"})
+_PROFILE_TEXT = ("company", "oneLiner", "stage", "hq", "size", "icpGuess")
 
 
 def out(text: str, end: str = "\n") -> None:
@@ -89,8 +94,8 @@ def _s(value: object) -> str:
 
 
 def _r(value: object) -> str:
-    """Redact a server field on its own, before any display prefix hides a JSON start."""
-    return _s(redact_approval(_s(value)))
+    """Redact a server field on its own, before any display prefix hides a JSON start; drop control chars."""
+    return clean(_s(redact_approval(_s(value))))
 
 
 def _index(answer: str, low: int, high: int) -> int | None:
@@ -480,6 +485,100 @@ def strategy_draft(frame: dict, ask, st: Turn) -> list[dict] | None:
     return [approval_response_frame(tid, True, activation_mode=choice)]
 
 
+def scrape_confirm(frame: dict, ask, st: Turn) -> list[dict] | None:
+    card, profile = frame.get("cardId"), frame.get("profile")
+    if not _ids(card) or not isinstance(profile, dict):
+        return None
+    if card in st.answered:
+        return []
+    values = {k: _s(profile.get(k)) for k in _PROFILE_TEXT}
+    raw = profile.get("signals")
+    signals = [x for x in raw if isinstance(x, str)] if isinstance(raw, list) else []
+    out("COMPANY PROFILE")
+    for key, value in values.items():
+        out(f"  {key}: {_r(value)}")
+    out(f"  signals: {_r(', '.join(signals))}")
+    choice, _ = _decide(ask, "[y] accept as is / [e]dit: ", {"y": "y", "yes": "y", "e": "e", "edit": "e"})
+    if choice == "e":
+        out("Enter keeps the value; signals are comma-separated.")
+        for key, value in values.items():
+            values[key] = _read(ask, f"{key} [{_clip(_r(value), 80)}]: ") or value
+        typed = _read(ask, f"signals [{_clip(_r(', '.join(signals)), 80)}]: ")
+        if typed:
+            signals = [x.strip() for x in typed.split(",") if x.strip()]
+    return [scrape_review_frame(card, {**values, "signals": signals})]
+
+
+def _grant_call(api, method: str, path: str, body: dict | None = None, query: dict | None = None):
+    """One run-grants REST call; a failure prints one line and returns None, never raises."""
+    try:
+        return api(method, "/api/run-grants" + path, body, query=query)
+    except AuthError:
+        err("run grant: sign-in expired or revoked; run `coco login`")
+    except ApiError as exc:
+        err(f"run grant: {_clip(clean(str(exc)), 200)}")
+    return None
+
+
+def _grants(api, conversation_id: str) -> dict | None:
+    got = _grant_call(api, "GET", "", query={"conversationId": conversation_id})
+    return got if isinstance(got, dict) else None
+
+
+def run_approval_needed(frame: dict, ask, st: Turn, api=None, conversation_id=None) -> list[dict] | None:
+    """Answered over REST: the frame never blocks the turn, so this sends no WebSocket frame."""
+    grant = frame.get("grant") if isinstance(frame.get("grant"), dict) else {}
+    gid = frame.get("grantId") if _ids(frame.get("grantId")) else grant.get("id")
+    if api is None:
+        return None
+    if _ids(gid) and gid in st.answered:
+        return []
+    digest = grant.get("planDigest")
+    if not _ids(gid) or not isinstance(digest, str) or not digest:
+        conv = frame.get("conversationId") if _ids(frame.get("conversationId")) else conversation_id
+        listed = _grants(api, conv) if _ids(conv) else None
+        proposed = [g for g in (listed or {}).get("proposed") or [] if isinstance(g, dict) and _ids(g.get("id"))]
+        found = [g for g in proposed if g["id"] == gid] if _ids(gid) else proposed
+        if len(found) != 1 or not isinstance(found[0].get("planDigest"), str) or not found[0]["planDigest"]:
+            return None
+        grant = found[0]
+        gid, digest = grant["id"], grant["planDigest"]
+        if gid in st.answered:
+            return []
+    out(f"RUN APPROVAL  {_r(grant.get('summary'))}")
+    for action in grant.get("actions") or []:
+        if isinstance(action, dict):
+            out(f"  action: {_r(action.get('provider'))}.{_r(action.get('tool'))}")
+    for key in ("maxCalls", "maxItems", "maxCredits", "expiresAt"):
+        if grant.get(key) is not None:
+            out(f"  {key}: {_r(str(grant[key]))}")
+    choice, _ = _decide(ask, "[a]pprove / [d]eny: ", {"a": "a", "approve": "a", "d": "d", "deny": "d"})
+    if choice == "a":
+        done = _grant_call(api, "POST", f"/{urllib.parse.quote(gid, safe='')}/approve", {"planDigest": digest})
+    else:
+        done = _grant_call(api, "POST", f"/{urllib.parse.quote(gid, safe='')}/deny")
+    if done is not None:
+        st.answered.add(gid)
+        out("run approved" if choice == "a" else "run denied")
+    return []
+
+
+def stop_run(api, conversation_id: str | None) -> None:
+    """`/stop-run`: stop the conversation's active run grant, if any."""
+    if not _ids(conversation_id):
+        err("no conversation yet")
+        return
+    listed = _grants(api, conversation_id)
+    if listed is None:
+        return
+    active = listed.get("active")
+    if not isinstance(active, dict) or not _ids(active.get("id")):
+        out("No active run.")
+        return
+    if _grant_call(api, "POST", f"/{urllib.parse.quote(active['id'], safe='')}/stop") is not None:
+        out(f"run stopped: {_r(active.get('summary'))}")
+
+
 HANDLERS = {
     "approval_needed": approval_needed,
     "approval_batch_ready": approval_batch_ready,
@@ -488,4 +587,6 @@ HANDLERS = {
     "strategy_options": strategy_options,
     "save_strategy": save_strategy,
     "strategy_draft": strategy_draft,
+    "scrape_confirm": scrape_confirm,
+    "run_approval_needed": run_approval_needed,
 }

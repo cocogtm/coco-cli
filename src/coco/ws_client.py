@@ -142,6 +142,10 @@ def text_response_frame(card_id: str, question_id: str, answer: str) -> dict:
     return {"type": "text_response", "cardId": card_id, "questionId": question_id, "answer": answer}
 
 
+def scrape_review_frame(card_id: str, profile: dict) -> dict:
+    return {"type": "scrape_review", "cardId": card_id, "profile": profile}
+
+
 def strategy_pick_frame(
     card_id: str, option_id: str, save: bool | None = None, custom: str | None = None
 ) -> dict:

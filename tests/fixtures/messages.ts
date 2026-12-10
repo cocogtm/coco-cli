@@ -45,7 +45,7 @@ export interface BeliefReviewResponseMessage {
 
 export interface CancelMessage {
   type: 'cancel';
-  reason?: 'user_stop' | 'approval_rejected';
+  reason?: 'user_stop' | 'approval_rejected' | 'turn_timeout';
 }
 
 export interface ResumeMessage {
@@ -212,6 +212,95 @@ export interface AutonomousActionMessage {
   type: 'autonomous_action';
   content: string;
   autonomousAction: AutonomousActionPayload;
+  seq?: number;
+}
+
+export type RunGrantStatus =
+  | 'proposed'
+  | 'active'
+  | 'exhausted'
+  | 'expired'
+  | 'stopped'
+  | 'denied'
+  | 'superseded';
+
+export interface RunGrantAction {
+  provider: string;
+  tool: string;
+  bindArgs: Record<string, unknown>;
+  itemArg: string | null;
+  spendsCredits: boolean;
+  creditsPerItem: string | number | null;
+}
+
+/** HTTP shape of a run grant (backend-py services/run_grants.py to_public). Credits are strings. */
+export interface RunGrant {
+  id: string;
+  conversationId: string;
+  actions: RunGrantAction[];
+  maxCalls: number | null;
+  maxItems: number | null;
+  maxCredits: string | null;
+  usedCalls: number;
+  usedItems: number;
+  usedCredits: string | null;
+  reservedCalls: number;
+  reservedItems: number;
+  reservedCredits: string | null;
+  summary: string;
+  sample: unknown[];
+  planDigest: string;
+  durationSeconds: number;
+  status: RunGrantStatus;
+  createdAt: string | null;
+  approvedAt: string | null;
+  expiresAt: string | null;
+  endedAt: string | null;
+}
+
+const RUN_GRANT_STATUSES = new Set<string>(['proposed', 'active', 'exhausted', 'expired', 'stopped', 'denied', 'superseded']);
+
+function isNullableCount(value: unknown): value is number | null {
+  return value === null || (typeof value === 'number' && Number.isFinite(value));
+}
+
+function isNullableCredits(value: unknown): value is string | null {
+  return value === null || typeof value === 'string';
+}
+
+function isRunGrantAction(value: unknown): value is RunGrantAction {
+  return isRecord(value) && isNonEmptyString(value.provider) && isNonEmptyString(value.tool);
+}
+
+/** Strict enough to render and approve from: drops grants the card cannot show safely. */
+export function isRunGrant(value: unknown): value is RunGrant {
+  if (!isRecord(value)) return false;
+  return (
+    isNonEmptyString(value.id) &&
+    isNonEmptyString(value.planDigest) &&
+    isString(value.summary) &&
+    typeof value.status === 'string' &&
+    RUN_GRANT_STATUSES.has(value.status) &&
+    Array.isArray(value.actions) &&
+    value.actions.every(isRunGrantAction) &&
+    Array.isArray(value.sample) &&
+    isNullableCount(value.maxCalls) &&
+    isNullableCount(value.maxItems) &&
+    isNullableCredits(value.maxCredits) &&
+    typeof value.usedCalls === 'number' &&
+    typeof value.usedItems === 'number' &&
+    isNullableCredits(value.usedCredits) &&
+    typeof value.durationSeconds === 'number'
+  );
+}
+
+/** COC-1983 signal frame: the client re-reads GET /api/run-grants. */
+export interface RunApprovalNeededMessage {
+  type: 'run_approval_needed';
+  taskId?: string;
+  conversationId?: string;
+  grantId?: string;
+  grant?: RunGrant;
   seq?: number;
 }
 
@@ -878,6 +967,7 @@ export type ServerMessage =
   | ToolResultMessage
   | AutonomousActionMessage
   | ApprovalNeededMessage
+  | RunApprovalNeededMessage
   | ApprovalBatchReadyMessage
   | ApprovalExpiredMessage
   | MetaReviewMessage
@@ -912,6 +1002,7 @@ const SERVER_MESSAGE_TYPES = new Set([
   'tool_result',
   'autonomous_action',
   'approval_needed',
+  'run_approval_needed',
   'approval_batch_ready',
   'approval_expired',
   'meta_review',
@@ -942,7 +1033,20 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+const NULLABLE_TOOL_TEXT_FIELD: Record<string, string> = {
+  tool_start: 'description',
+  tool_progress: 'line',
+  tool_result: 'result',
+};
+
 export function normalizeServerMessagePayload(value: unknown): unknown {
+  if (isRecord(value) && typeof value.type === 'string') {
+    const field = NULLABLE_TOOL_TEXT_FIELD[value.type];
+    if (field) {
+      // Older harness images send null when a tool has no preview text.
+      return value[field] == null ? { ...value, [field]: '' } : value;
+    }
+  }
   if (!isRecord(value) || value.type !== 'text_question') return value;
 
   const question = value.question;
@@ -1766,6 +1870,13 @@ export function isServerMessage(value: unknown): value is ServerMessage {
         isOptionalString(value.toolCallId) &&
         isOptionalString(value.repeat)
       );
+    case 'run_approval_needed':
+      return (
+        isOptionalString(value.taskId) &&
+        isOptionalString(value.conversationId) &&
+        isOptionalString(value.grantId) &&
+        (value.grant === undefined || isRunGrant(value.grant))
+      );
     case 'approval_batch_ready':
       return isNonEmptyString(value.batchId) && isStringArray(value.taskIds);
     case 'approval_expired':
@@ -2104,6 +2215,8 @@ export interface UIMessage {
   attachments?: FileAttachment[];
   artifacts?: ArtifactMetadata[];
   isStreaming?: boolean;
+  /** Index in `content` where the text after the last step starts. */
+  answerStart?: number;
   /** Set when an error cut this assistant reply short; retry replaces it. */
   interrupted?: boolean;
   toolActivity?: ToolActivity[];
