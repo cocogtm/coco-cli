@@ -31,12 +31,13 @@ def _refresher(fake_api, lefts: list[float]):
     return calls
 
 
-def _run(fake_ws, fake_api, lines) -> int:
+def _run(fake_ws, fake_api, lines, access: AccessToken | None = None) -> int:
+    """`lines` may be a generator: its code then runs while the prompt is open."""
     it = iter(lines)
     return Repl(
         fake_ws.url,
         read_line=lambda _p: next(it),
-        access=AccessToken(fake_api.url, "coco_cli_RT"),
+        access=access or AccessToken(fake_api.url, "coco_cli_RT"),
     ).run()
 
 
@@ -58,7 +59,7 @@ def test_idle_with_under_ten_minutes_refreshes_and_resumes_without_a_4401(
     assert capsys.readouterr().out.count("hi there") == 2
 
 
-def test_under_five_minutes_refreshes_and_resumes_before_the_chat_frame(
+def test_under_five_minutes_at_connect_refreshes_before_the_first_chat(
     fake_ws, fake_api, cfg_home, capsys
 ) -> None:
     calls = _refresher(fake_api, [200, 3600])
@@ -69,6 +70,53 @@ def test_under_five_minutes_refreshes_and_resumes_before_the_chat_frame(
     assert types.index("resume") < types.index("chat")
     assert types.count("chat") == 1
     assert "hi there" in capsys.readouterr().out
+
+
+def test_token_that_ages_at_the_open_prompt_refreshes_and_resumes_before_the_chat_frame(
+    fake_ws, fake_api, cfg_home, capsys
+) -> None:
+    calls = _refresher(fake_api, [3600])
+    save(fake_ws.url, {"refreshToken": "coco_cli_RT"})
+    access = AccessToken(fake_api.url, "coco_cli_RT")
+    at_prompt = []
+
+    def lines():
+        # the idle refresh already ran for this prompt: only the one before the send is left
+        at_prompt.append((calls["n"], len(fake_ws.conns)))
+        access._token = _jwt(200, "aged")
+        yield "hello"
+        yield "/quit"
+
+    assert _run(fake_ws, fake_api, lines(), access) == 0
+    assert at_prompt == [(1, 1)]
+    assert _types(fake_ws.conns[0]) == ["session_ready"], "chat sent on the aged token's socket"
+    assert _types(fake_ws.conns[1]) == ["resume", "chat"]
+    assert calls["n"] == len(fake_ws.conns) == 2
+    assert fake_ws.conns[1]["token"] != fake_ws.conns[0]["token"]
+    assert "hi there" in capsys.readouterr().out
+
+
+def test_early_refresh_after_a_completed_chat_resumes_from_the_last_cursor(
+    fake_ws, fake_api, cfg_home, capsys
+) -> None:
+    calls = _refresher(fake_api, [3600])
+    save(fake_ws.url, {"refreshToken": "coco_cli_RT"})
+    access = AccessToken(fake_api.url, "coco_cli_RT")
+
+    def lines():
+        # enough for this chat on the old socket, too little for the next idle check
+        access._token = _jwt(500, "aged")
+        yield "hello"
+        yield "again"
+        yield "/quit"
+
+    assert _run(fake_ws, fake_api, lines(), access) == 0
+    assert [_types(c) for c in fake_ws.conns] == [["session_ready", "chat"], ["resume", "chat"]]
+    resume = fake_ws.conns[1]["frames"][0]
+    assert resume["session_token"] == "S1"
+    assert resume["last_seq"] == 3, "resume must carry the cursor of the completed chat"
+    assert calls["n"] == 2
+    assert capsys.readouterr().out.count("hi there") == 2
 
 
 def test_over_ten_minutes_never_refreshes_early(fake_ws, fake_api, cfg_home) -> None:
