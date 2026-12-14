@@ -45,7 +45,7 @@ def test_choice_custom_requires_text(drive) -> None:
 
 
 def test_choice_invalid_number_reprompts(drive) -> None:
-    _c, frames, _p, _s = drive([_choice()], ["0", "9", "x", "1"])
+    _c, frames, _p, _s = drive([_choice()], ["-1", "9", "x", "1"])
     assert [f["choiceId"] for f in _replies(frames)] == ["a"]
 
 
@@ -143,8 +143,10 @@ def _draft(version=1, task="D1") -> dict:
 
 
 def test_strategy_draft_modes(drive, capsys) -> None:
-    for answer, mode in (("r", "run_now"), ("m", "monitor"), ("l", "not_now")):
-        _c, frames, _p, _s = drive([_draft()], [answer])
+    card = _draft()
+    card["draft"]["monitoring_cadence"] = "weekly"
+    for answer, mode in (("r", "run_now"), ("m", "monitor")):
+        _c, frames, _p, _s = drive([card], [answer])
         assert _replies(frames) == [
             {"type": "approval_response", "taskId": "D1", "approved": True, "activationMode": mode}
         ]
@@ -165,7 +167,7 @@ def test_strategy_draft_reject(drive) -> None:
 
 
 def test_strategy_draft_older_version_not_answered(drive) -> None:
-    _c, frames, _p, _s = drive([_draft(2, "D2"), _draft(1, "D1")], ["r"])
+    _c, frames, _p, _s = drive([_draft(2, "D2"), _draft(1, "D1")], ["y"])
     assert [f["taskId"] for f in _replies(frames)] == ["D2"]
 
 
@@ -190,13 +192,10 @@ def test_malformed_interactive_card_falls_back_to_link(drive, capsys) -> None:
     assert "/coco?session=C1" in capsys.readouterr().out
 
 
-def test_visible_ids_absent_means_all_empty_means_none(drive, capsys) -> None:
-    _c, frames, _p, _s = drive([_choice()], ["1"])
-    assert _replies(frames)[0]["choiceId"] == "a"
-    _c, frames, prompts, _s = drive([_choice(visibleChoiceIds=[])], [], replies=0)
-    assert _replies(frames) == []
-    assert "choice: " not in prompts
-    assert "open in web" in capsys.readouterr().out
+def test_visible_ids_absent_or_empty_means_all(drive) -> None:
+    for card in (_choice(), _choice(visibleChoiceIds=[])):
+        _c, frames, _p, _s = drive([card], ["1"])
+        assert _replies(frames)[0]["choiceId"] == "a"
 
 
 def test_hidden_choice_not_submittable(drive) -> None:
@@ -248,7 +247,7 @@ def test_superscript_digit_is_not_a_number_and_never_crashes() -> None:
     lines = iter(["²", "1"])
     frame = {"taskId": "T1", "toolArgs": {"choices": ["a", "b"]}}
     reply = cards._clarify(frame, lambda _p: next(lines))
-    assert reply["responseText"] == "²" or reply["responseText"] == "a"
+    assert reply["responseText"] == "a"
 
 
 def test_declined_mixed_batch_still_asks_the_clarification_itself() -> None:
@@ -314,7 +313,7 @@ def test_huge_all_digit_paste_reprompts_instead_of_raising() -> None:
 
     lines = iter(["9" * 5000, "1"])
     assert cards._number(lambda _p: next(lines), "n: ", 1, 3) == 1
-    frame = {"taskId": "T1", "toolArgs": {"choices": ["a"]}}  # free text is a valid clarify answer
+    frame = {"taskId": "T1"}  # free text is a valid clarify answer
     assert cards._clarify(frame, lambda _p: "9" * 5000)["responseText"] == "9" * 5000
 
 

@@ -141,6 +141,8 @@ class Repl:
         self._at_prompt = False
         self._sent_files: list[dict] = []  # the files of the running turn
         self._left_chat = False  # this turn's chat was lost; the mode of a new chat is not shown yet
+        self._approved_run: tuple[str, str] | None = None  # (grant id, its chat): starts after the turn
+        self._started_runs: set[str] = set()  # at most one start message for each grant
 
     async def _prompt(self) -> str:
         """read_line on a daemon thread, so the loop keeps parsing the socket while the prompt waits."""
@@ -285,6 +287,7 @@ class Repl:
             herdr.release()  # last: a slow herdr must not delay the hint or the delete
 
     def _finish_session(self, code: int) -> int:
+        self._run_not_started()
         self._absorb(self._client)
         if not self._revoked_seen:
             return code
@@ -377,6 +380,8 @@ class Repl:
                     try:
                         self._report("working")
                         status = runner.run(self._turn(text))
+                        while status is None and runner.run(self._run_may_start()):
+                            status = runner.run(self._turn(cards.START_RUN))
                         if status is None and self._left_chat:
                             runner.run(self._show_mode())
                     except _Stop as stop:
@@ -563,7 +568,10 @@ class Repl:
                     self._new_chat = False
                 await self._read_until_end(resume_pending=resume_sent)
             except asyncio.CancelledError:
-                return await self._on_cancel()
+                try:
+                    return await self._on_cancel()
+                finally:
+                    self._run_not_started()
             except AuthRejected as exc:
                 if isinstance(exc, LoginRevoked):
                     return await self._mid_turn_close(exc)
@@ -592,6 +600,40 @@ class Repl:
         self._resume = None
         await self._drop()
         return None
+
+    async def _run_may_start(self) -> bool:
+        """The turn is over. As the web app: start the approved run once, if the server shows it active."""
+        if self._approved_run is None:
+            return False
+        grant_id, chat_id = self._approved_run
+        listed = None
+        if chat_id == self.conversation_id:
+            try:
+                listed = await self._load(lambda: cards.grants(self.access.request, chat_id))
+            except (ApiError, AuthError):  # Ctrl-C
+                pass
+        if cards.run_active(listed, grant_id):
+            self._approved_run = None
+            self._started_runs.add(grant_id)
+            self._report("working")
+            out("Starting the approved run.")
+            return True
+        if listed is None:
+            self._run_not_started()
+        else:
+            self._approved_run = None
+            err("The approved run is not active any more. It does not start.")
+        status = await self._ask_sent_reviews()  # they waited for the run
+        if status is not None:
+            raise _Stop(status)
+        return False
+
+    def _run_not_started(self) -> None:
+        """An approved run stays active on the server: say how to start it, or how to stop it."""
+        run, self._approved_run = self._approved_run, None
+        if run is not None:
+            chat = "" if run[1] == self.conversation_id else f"open its chat with /open {run[1]} and "
+            err(f"The run is approved, but it did not start. To start it, {chat}send a message. /stop-run stops it.")
 
     async def _mid_turn_close(self, exc: BaseException) -> int | None:
         """A close with no terminal frame: the server cancelled the turn, so never replay it.
@@ -857,6 +899,7 @@ class Repl:
                 self._owed = self.conversation_id  # server may still emit that turn's complete
                 self._owed_first = self.conversation_id is None
                 out("cancelled")
+                self._run_not_started()
                 return True
             if self._bootstrap_notice(frame):  # not this turn's
                 continue
@@ -942,6 +985,8 @@ class Repl:
 
     async def _ask_sent_reviews(self) -> int | None:
         """The turn is over and its answer is on the screen: now ask what came with it."""
+        if self._approved_run is not None:  # the run starts first
+            return None
         sent, self._sent_reviews = self._sent_reviews, []
         try:
             if sent:
@@ -1048,6 +1093,10 @@ class Repl:
         if replies is None:
             self._link(kind, frame)
             return
+        run, state.approved_run = state.approved_run, None
+        if run is not None and run[0] not in self._started_runs:
+            self._approved_run = run
+            out("The run starts when this turn ends.")
         for reply in replies:
             await self._client.send(reply)  # WsClosed lands in _turn -> _mid_turn_close
             state.answered.add(cards.reply_id(reply))
