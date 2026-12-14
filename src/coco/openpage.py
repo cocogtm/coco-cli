@@ -13,6 +13,7 @@ _NAMES = (
     "coco",
     "chats",
     "tasks",
+    "runs",
     "dashboard",
     "assets",
     "insights",
@@ -25,6 +26,7 @@ _NAMES = (
     "relationships",
     "notifications",
 )
+PAGES = ", ".join(_NAMES)
 ALIASES = {name: f"/{name}" for name in _NAMES}
 _SCHEME = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
 
@@ -48,8 +50,8 @@ def resolve(page: str) -> str:
 def open_page(app: str, page: str, opener=webbrowser.open) -> int:
     try:
         path = resolve(page)
-    except ValueError as exc:
-        err(str(exc))
+    except ValueError:
+        err(f"unknown page '{page}'; use one of: {PAGES}; or a path such as /strategies/<id>")
         return Exit.CONFIG
     url = f"{app}{path}"
     out(url)

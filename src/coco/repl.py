@@ -8,7 +8,7 @@ import sys
 import threading
 import urllib.parse
 
-from coco import autonomy, cards, creds, files, herdr, resources, reviews
+from coco import autonomy, cards, creds, files, herdr, resources, reviews, slash
 from coco.authapi import AccessToken, ApiError, ApiTimeout, AuthError, InvalidGrant
 from coco.config import Exit
 from coco.output import describe, err, notice, out
@@ -131,6 +131,7 @@ class Repl:
         self._owed_first = False  # cancelled turn whose conversation id was not known yet
         self.mode: str | None = None  # the mode on the screen; None: unknown
         self._mode_note = "not connected"  # where the mode comes from, or why it is unknown
+        self._company = ""  # comes with the account default, so only a new chat has it
         self._chosen: str | None = None  # the last /mode of this session: new chats start in it
         self.attachments: list[dict] = []
         self._known_reviews: set[str] = set()  # counted at the start of a chat, or queued below
@@ -316,9 +317,9 @@ class Repl:
                 self._count_reviews(runner.get_loop())
                 try:
                     if self._client is None:  # the connect error is on the screen; do not wait again
-                        self._print_mode()
+                        self._print_mode(start=True)
                     else:
-                        runner.run(self._show_mode())
+                        runner.run(self._show_mode(start=True))
                 except _Stop as stop:
                     return stop.code
                 while True:
@@ -339,26 +340,33 @@ class Repl:
                     if not isinstance(line, str) or line.strip() == "":
                         continue
                     text = line.strip()
-                    if text == "/quit":
-                        break
-                    if text == "/attach" or text.startswith("/attach "):
-                        self._attach(text[7:].strip())
+                    name, rest = slash.parse(text)
+                    refused = slash.refusal(name, rest) if name else None
+                    if refused is not None:
+                        err(refused)
                         continue
-                    if text == "/stop-run":
+                    if name == "/quit":
+                        break
+                    if name == "/help":
+                        out(slash.help_text())
+                        continue
+                    if name == "/attach":
+                        self._attach(rest)
+                        continue
+                    if name == "/stop-run":
                         cards.stop_run(self.access.request, self.conversation_id)
                         continue
-                    name, _, rest = text.partition(" ")
-                    if text in ("/new", "/chats", "/review") or name in ("/open", "/mode"):
+                    if name:
                         try:
-                            if text == "/new":
+                            if name == "/new":
                                 runner.run(self._new_command())
                                 self._count_reviews(runner.get_loop())
-                            elif text == "/review":
+                            elif name == "/review":
                                 runner.run(self._review_command())
                             elif name == "/mode":
-                                runner.run(self._mode_command(rest.strip()))
-                            else:
-                                runner.run(self._open_command(rest.strip()))
+                                runner.run(self._mode_command(rest))
+                            else:  # /open and /chats
+                                runner.run(self._open_command(rest))
                         except _Stop as stop:
                             code = stop.code
                             break
@@ -1052,11 +1060,16 @@ class Repl:
         self._turn_state.linked.add(kind)
         out(f"open in web to answer: {self._card_url(frame)}")
 
-    def _print_mode(self) -> None:
-        say = out if self.interactive else err  # a script may read stdout
-        say(f"mode: {self.mode or 'unknown'} ({self._mode_note})")
+    def _print_mode(self, start: bool = False) -> None:
+        line = f"mode: {self.mode or 'unknown'} ({self._mode_note})"
+        if not self.interactive:
+            err(line)  # a script may read stdout
+            return
+        if start:
+            line = (f"company: {self._company} | " if self._company else "") + line + " | type /help"
+        out(line)
 
-    async def _show_mode(self) -> None:
+    async def _show_mode(self, start: bool = False) -> None:
         """Print the mode of the next turn: the choice for a new chat, else what the server says."""
         chat_id = self.conversation_id
         if self._chosen and not chat_id:
@@ -1064,12 +1077,12 @@ class Repl:
         else:
             self.mode = None
             try:
-                self.mode, self._mode_note = await self._load(
+                self.mode, self._mode_note, self._company = await self._load(
                     lambda: autonomy.lookup(self.access, chat_id, _MODE_WAIT), _MODE_WAIT
                 )
             except (ApiError, AuthError) as exc:
                 self._mode_note = str(exc)
-        self._print_mode()
+        self._print_mode(start)
 
     async def _mode_command(self, value: str) -> None:
         """`/mode` shows the mode; `/mode <value>` saves it, or keeps it for a chat with no id yet."""
@@ -1099,6 +1112,8 @@ class Repl:
 
     def _attach(self, path: str) -> None:
         if path == "":
+            if not self.attachments:
+                out("usage: /attach <file.csv> (10 MiB max). The file goes with your next message.")
             for item in self.attachments:
                 out(f"queued: {item['displayName']} ({item['sizeBytes']} bytes)")
             return
