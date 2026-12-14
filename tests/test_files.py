@@ -330,6 +330,23 @@ def test_a_file_that_appears_during_the_download_stays(library, monkeypatch, lin
     assert library.saved() == {"leads.csv": b"mine"}
 
 
+def test_without_hard_links_the_name_is_taken_before_the_rename(library, monkeypatch) -> None:
+    def no_links(*_args, **_kwargs):
+        raise PermissionError(1, "Operation not permitted")
+
+    def replace(_temporary, path) -> None:
+        with pytest.raises(FileExistsError):  # no other program can create it now
+            os.close(os.open(path, os.O_CREAT | os.O_EXCL))
+        raise OSError(5, "Input/output error")
+
+    monkeypatch.setattr(os, "link", no_links)
+    monkeypatch.setattr(os, "replace", replace)
+    code, out, err = library.run("download", LEADS)
+    assert (code, out) == (1, "")
+    assert err == f"cannot write {library.folder}/leads.csv: Input/output error\n"
+    assert library.saved() == {}
+
+
 # --- the name from the server --------------------------------------------------------------
 
 

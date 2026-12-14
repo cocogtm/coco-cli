@@ -191,10 +191,23 @@ def _put_in_place(temporary: str, path: str, replace: bool) -> None:
             return
         except FileExistsError:
             raise in_the_way(path) from None
-        except OSError:  # a disk without hard links
-            if os.path.lexists(path):
-                raise in_the_way(path) from None
+        except OSError:  # a disk without hard links: take the name first, then rename over it
+            _rename_to_new(temporary, path)
+            return
     os.replace(temporary, path)
+
+
+def _rename_to_new(temporary: str, path: str) -> None:
+    try:
+        open(path, "xb").close()
+    except FileExistsError:
+        raise in_the_way(path) from None
+    try:
+        os.replace(temporary, path)
+    except BaseException:  # also Ctrl-C: the empty file must not stay
+        with suppress(OSError):
+            os.unlink(path)
+        raise
 
 
 def _receive(app: str, url: object, handle, row: dict) -> int:
