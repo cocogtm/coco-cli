@@ -16,6 +16,7 @@ from test_line_editing import _ENTER, _Terminal
 from test_mode import backend, chat  # noqa: F401 - fixtures
 from test_pty import one_origin  # noqa: F401 - a fixture
 
+from coco import slash
 from coco.__main__ import main
 from coco.config import Exit
 from coco.creds import save
@@ -112,9 +113,10 @@ def test_piped_lines_follow_the_same_rule(fake_ws, fake_api, one_origin, cfg_hom
     assert "Did you mean /mode?" in done.stderr
 
 
-def test_help_at_a_question_is_never_the_answer(drive) -> None:
+@pytest.mark.parametrize("line", [*slash.COMMANDS, "/quit now", "/chats now"])
+def test_a_command_at_a_question_is_never_the_answer(drive, line) -> None:
     card = {"type": "text_question", "cardId": "T1", "question": {"id": "q", "prompt": "Why?"}}
-    _c, frames, _p, _s = drive([card], ["/help"])
+    _c, frames, _p, _s = drive([card], [line])
     assert "text_response" not in [f["type"] for f in frames]
 
 
