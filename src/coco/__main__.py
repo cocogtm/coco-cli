@@ -15,6 +15,7 @@ _APP = "address of the Coco app, for another server than the default"
 _STRATEGY = "id of the strategy from `coco strategies list`, or its first characters (at least 4)"
 _TASK = "ref of the task from `coco tasks list`, or the first characters of its id (at least 4)"
 _CHAT = "id of the chat, from `coco chats list`"
+_PENDING = "id of the item from `coco pending list`, or its first characters (at least 4)"
 
 
 def _command(parent, name: str, text: str) -> argparse.ArgumentParser:
@@ -183,6 +184,17 @@ def build_parser() -> argparse.ArgumentParser:
         if name == "owner":
             task_parser.add_argument("owner", choices=("coco", "user"), help="the new owner")
 
+    pending = _group(sub, "pending", "List, show, approve and reject what waits for your decision.")
+    _read_parser(pending, "list", "List what waits for you: drafts, approvals, proposals and captured writes.")
+    _read_parser(pending, "show", "Show the full content of one item.").add_argument("id", help=_PENDING)
+    for name, text in (
+        ("approve", "Show an item and approve it after a question. A strategy draft then starts."),
+        ("reject", "Show an item and reject it after a question."),
+    ):
+        pending_parser = _command(pending, name, text + " Only in a terminal.")
+        pending_parser.add_argument("id", help=_PENDING)
+        pending_parser.add_argument("--yes", action="store_true", help="has no effect here: the CLI always asks")
+
     chats = _group(sub, "chats", "List, show and delete chats.")
     chats_list = _read_parser(chats, "list", "List your chats, newest first.")
     chats_list.add_argument("--limit", type=int, help="how many, at most 200 (default 50)")
@@ -210,7 +222,7 @@ def main(argv: list[str] | None = None) -> int:
             return commands.whoami(app, as_json=args.json)
         if args.cmd == "open":
             return openpage.open_page(app, args.page)
-        if args.cmd in ("strategies", "tasks", "chats"):
+        if args.cmd in ("strategies", "tasks", "pending", "chats"):
             return resources.run(app, args)
         repl = Repl(app, conversation=args.conversation)
         code = repl.run()
