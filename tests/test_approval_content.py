@@ -152,7 +152,7 @@ def test_without_a_terminal_a_cut_write_card_is_still_refused(drive, capsys) -> 
     card = _card({"type": "api_call", "body": _LONG})
     _c, frames, prompts, _s = drive([card], [], interactive=False)
     assert [f for f in frames if f["type"] == "approval_response"] == [
-        {"type": "approval_response", "taskId": "T1", "approved": False, "cancelAfterResponse": True}
+        {"type": "approval_response", "taskId": "T1", "approved": False}
     ]
     assert not any(p.startswith("approve?") for p in prompts)
     assert "interactive terminal" in capsys.readouterr().out

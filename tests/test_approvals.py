@@ -28,7 +28,7 @@ def test_approve_sends_exact_frame(drive, capsys) -> None:
     assert "Create a note" in shown
 
 
-def test_reject_with_note_cancels_after_response(drive) -> None:
+def test_reject_with_note(drive) -> None:
     _c, frames, _p, _s = drive([_needed()], ["n too risky"])
     assert _replies(frames) == [
         {
@@ -36,7 +36,6 @@ def test_reject_with_note_cancels_after_response(drive) -> None:
             "taskId": "T1",
             "approved": False,
             "responseText": "too risky",
-            "cancelAfterResponse": True,
         }
     ]
 
@@ -118,7 +117,7 @@ def test_clarify_skip_rejects_without_cancel(drive) -> None:
 def test_unknown_type_can_only_reject(drive) -> None:
     _c, frames, _p, _s = drive([_needed(ptype="mystery")], ["y", "n"])
     assert _replies(frames) == [
-        {"type": "approval_response", "taskId": "T1", "approved": False, "cancelAfterResponse": True}
+        {"type": "approval_response", "taskId": "T1", "approved": False}
     ]
 
 
@@ -179,10 +178,10 @@ def test_batch_prompts_once_after_ready(drive, capsys) -> None:
     assert shown.count("APPROVAL") == 2
 
 
-def test_batch_deny_cancels_on_last_only(drive) -> None:
+def test_batch_deny_never_cancels_the_turn(drive) -> None:
     _c, frames, _p, _s = drive(_batch("T1", "T2"), ["n"], replies=2)
     replies = _replies(frames)
-    assert [f.get("cancelAfterResponse") for f in replies] == [None, True]
+    assert all("cancelAfterResponse" not in f for f in replies)
     assert all(f["approved"] is False for f in replies)
 
 
@@ -245,7 +244,7 @@ def test_description_reflection_and_json_preview_redacted(drive, capsys) -> None
 def test_non_tty_approval_rejects_with_web_link(drive, capsys) -> None:
     _c, frames, prompts, _s = drive([_needed()], [], interactive=False)
     assert _replies(frames) == [
-        {"type": "approval_response", "taskId": "T1", "approved": False, "cancelAfterResponse": True}
+        {"type": "approval_response", "taskId": "T1", "approved": False}
     ]
     assert "approve? [y]es / [n]o (+note): " not in prompts
     assert "interactive terminal" in capsys.readouterr().out

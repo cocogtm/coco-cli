@@ -18,6 +18,16 @@ Upgrade: `uv tool upgrade joinco` / `pipx upgrade joinco`. Uninstall: `uv tool u
 - `coco login [--no-browser]` / `coco logout` / `coco whoami` - browser PKCE login, revoke, identity (name, email, company)
 - `coco` - streaming chat REPL (`/new`, `/chats`, `/open [<id>]`, `/mode [safe|ask|autonomous]`, `/attach [path]`, `/review`, `/stop-run`, `/quit`; Ctrl-C cancels a turn; global `--conversation <id>`). Approvals, choices, text questions and strategy cards, company-profile reviews and run approvals are answered in the terminal on a TTY.
   - When an approval card cuts a long value, it says how many characters are hidden. Answer `v` to see the full text before you decide.
+  - What you can answer on the other cards:
+
+    | Card | Answers |
+    |---|---|
+    | Strategy draft that repeats (it has a schedule) | `r` run now, `m` monitor, `l` later. `l` puts the draft away, like "Not now" in the web app. |
+    | Other strategy draft | `y` approve, `n` no. |
+    | Run | `a` approve, `e` lower the limits, `d` deny. |
+    | Question | A number from the list, your own words, or `/skip`. A number that is not in the list is asked again. |
+
+    On a strategy draft you can add a note to each answer, for example `y keep it short`. After you approve a run, the CLI starts it once, when the current turn ends. It does not start the run if you cancel that turn, or if the server does not show the run as active; the CLI then says so.
   - `/review` shows the beliefs and the meta proposals that wait for your answer, one after the other: what Coco believes or proposes, the present value, and where it comes from.
 
     | Answer | What it does |
