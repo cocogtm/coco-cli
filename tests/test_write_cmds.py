@@ -7,6 +7,8 @@ from coco.__main__ import main
 from coco.creds import save
 
 REFRESH = "coco_cli_refreshsecret"
+TODO = "todo:1a2b3c4d-0000-4000-8000-000000000001"
+TASK = "/api/tasks/by-ref/" + quote(TODO, safe="")
 ACCESS = "jwt2"
 
 
@@ -43,11 +45,12 @@ def test_decline_sends_nothing_and_accept_posts_pause(
 
     monkeypatch.setattr("builtins.input", answer)
     fake_api.handlers["/api/strategies/S1/pause"] = lambda _req: (200, {"ok": True})
+    fake_api.handlers[TASK] = lambda _req: (200, {"task": {"ref": TODO, "title": "Ship"}})
 
     declined = [
         (["strategies", "pause", "S1", "--app", app], "/api/strategies/S1/pause"),
         (["tasks", "create", "Title", "--app", app], "/api/tasks"),
-        (["tasks", "execute", "REF", "--app", app], "/api/tasks/by-ref/REF/execute"),
+        (["tasks", "execute", TODO, "--app", app], TASK + "/execute"),
         (["chats", "delete", "C1", "--app", app], "/api/conversations/C1"),
     ]
     for argv, path in declined:
@@ -60,7 +63,7 @@ def test_decline_sends_nothing_and_accept_posts_pause(
 
     for text, prompt in zip(
         seen,
-        ["pause strategy S1", "create task 'Title'", "run task REF", "delete chat C1"],
+        ["pause strategy S1", "create task 'Title'", "execute task 'Ship'", "delete chat C1"],
     ):
         assert f"{prompt}? [y/N]" in text
 
@@ -84,7 +87,8 @@ def test_yes_skips_prompt_for_run_execute_and_delete(
     _sign_in(app)
     monkeypatch.setattr("builtins.input", _forbid_input)
     fake_api.handlers["/api/strategies/S1/run-now"] = lambda _req: (200, {"ok": True})
-    fake_api.handlers["/api/tasks/by-ref/REF/execute"] = lambda _req: (
+    fake_api.handlers[TASK] = lambda _req: (200, {"task": {"ref": TODO, "title": "Ship"}})
+    fake_api.handlers[TASK + "/execute"] = lambda _req: (
         200,
         {"runId": "RUN1", "status": "queued"},
     )
@@ -92,13 +96,13 @@ def test_yes_skips_prompt_for_run_execute_and_delete(
 
     run_code = main(["strategies", "run", "S1", "--yes", "--app", app])
     run_out = capsys.readouterr()
-    exec_code = main(["tasks", "execute", "REF", "--yes", "--app", app])
+    exec_code = main(["tasks", "execute", TODO, "--yes", "--app", app])
     exec_out = capsys.readouterr()
     del_code = main(["chats", "delete", "C1", "--yes", "--app", app])
     del_out = capsys.readouterr()
 
     run_hits = _hits(fake_api, "/api/strategies/S1/run-now")
-    exec_hits = _hits(fake_api, "/api/tasks/by-ref/REF/execute")
+    exec_hits = _hits(fake_api, TASK + "/execute")
     del_hits = _hits(fake_api, "/api/conversations/C1")
 
     assert run_code == 0
@@ -111,7 +115,7 @@ def test_yes_skips_prompt_for_run_execute_and_delete(
     assert exec_code == 0
     assert len(exec_hits) == 1
     assert exec_hits[0]["method"] == "POST"
-    assert exec_hits[0]["path"] == "/api/tasks/by-ref/REF/execute"
+    assert exec_hits[0]["path"] == TASK + "/execute"
     assert exec_hits[0]["body"] == {}
     assert "--yes" in exec_out.err
 
@@ -197,20 +201,21 @@ def test_conflict_and_forbidden_exit_1(fake_api, cfg_home, capsys, monkeypatch) 
     app = fake_api.url
     _sign_in(app)
     monkeypatch.setattr("builtins.input", _forbid_input)
-    path = "/api/tasks/by-ref/REF/execute"
+    path = TASK + "/execute"
+    fake_api.handlers[TASK] = lambda _req: (200, {"task": {"ref": TODO, "title": "Ship"}})
     fake_api.handlers[path] = lambda _req: (
         409,
         {"detail": {"code": "task_not_enqueuable", "message": "Task is not runnable"}},
     )
 
-    conflict = main(["tasks", "execute", "REF", "--yes", "--app", app])
+    conflict = main(["tasks", "execute", TODO, "--yes", "--app", app])
     conflict_out = capsys.readouterr()
 
     fake_api.handlers[path] = lambda _req: (
         403,
         {"detail": {"code": "entitlement_denied", "message": "Plan limit reached"}},
     )
-    forbidden = main(["tasks", "execute", "REF", "--yes", "--app", app])
+    forbidden = main(["tasks", "execute", TODO, "--yes", "--app", app])
     forbidden_out = capsys.readouterr()
 
     assert conflict == 1
