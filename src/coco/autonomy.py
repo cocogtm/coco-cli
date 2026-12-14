@@ -1,0 +1,48 @@
+"""Read and save the mode (Safe / Ask / Autonomous) that the server uses for a chat."""
+
+from __future__ import annotations
+
+import urllib.parse
+
+from coco.authapi import AccessToken, ApiError
+from coco.commands import _jwt_payload
+
+MODES = ("safe", "ask", "autonomous")
+STRICT = ("safe", "ask")
+# the meaning of the web text (AutonomyPicker.tsx)
+AUTONOMOUS = (
+    "autonomous: CRM updates, lists, notes and drafts run without asking; "
+    "sending or launching outreach still asks."
+)
+SAVED = "saved for this chat"
+_DEFAULT = "account default"
+
+
+def lookup(access: AccessToken, chat_id: str | None, timeout: float) -> tuple[str, str]:
+    """(mode, where it comes from) of a chat, or of a new chat when there is no id yet."""
+    if chat_id:
+        data = access.request("GET", _path(chat_id), timeout=timeout)
+        mode = _mode(data)
+        return mode, SAVED if data.get("overrideMode") else _DEFAULT
+    user = (_jwt_payload(access.get()) or {}).get("sub")
+    if not isinstance(user, str) or user == "":
+        raise ApiError("no user id in the login")
+    path = "/api/settings/" + urllib.parse.quote(user, safe="")
+    return _mode(access.request("GET", path, timeout=timeout)), _DEFAULT
+
+
+def store(access: AccessToken, chat_id: str, mode: str, timeout: float) -> None:
+    data = access.request("PUT", _path(chat_id), {"autonomyMode": mode}, timeout=timeout)
+    if _mode(data) != mode:
+        raise ApiError("invalid response")
+
+
+def _path(chat_id: str) -> str:
+    return "/api/conversations/" + urllib.parse.quote(chat_id, safe="") + "/autonomy"
+
+
+def _mode(data) -> str:
+    mode = data.get("autonomyMode") if isinstance(data, dict) else None
+    if mode not in MODES:
+        raise ApiError("invalid response")
+    return mode

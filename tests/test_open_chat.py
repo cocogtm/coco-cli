@@ -5,6 +5,7 @@ from __future__ import annotations
 import threading
 import time
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 
 import pytest
 
@@ -23,6 +24,17 @@ def _history(count: int, **extra) -> dict:
         for i in range(1, count + 1)
     ]
     return {"messages": rows, "running": False, **extra}
+
+
+def _shown(capsys) -> SimpleNamespace:
+    """The output without the mode lines; those are in test_mode.py."""
+    shown = capsys.readouterr()
+    return SimpleNamespace(**{
+        name: "".join(
+            line for line in getattr(shown, name).splitlines(True) if not line.startswith("mode: ")
+        )
+        for name in ("out", "err")
+    })
 
 
 @pytest.fixture
@@ -56,12 +68,11 @@ def test_open_prints_the_last_messages_then_the_web_link(chat, fake_ws, fake_api
     code, frames, _prompts = chat("/open A", "hello")
     assert code == Exit.OK
     assert frames[0]["conversationId"] == "A"
-    shown = capsys.readouterr().out.splitlines()
-    assert shown[:13] == [
+    shown = _shown(capsys).out.splitlines()
+    assert shown[:12] == [
         "(3 older messages not shown; see all: coco chats show A)",
         *[f"{'user' if i % 2 else 'assistant'}: message {i}" for i in range(4, 14)],
         f"web: {fake_ws.url}/coco?session=A",
-        "mode: not set (server default)",
     ]
 
 
@@ -72,7 +83,7 @@ def test_a_wrong_id_keeps_the_current_chat_and_its_mode(
     fake_api.handlers["/api/sessions/B/messages"] = lambda _req: (status, {"detail": detail})
     _code, frames, _prompts = chat("/open C9", "/mode ask", "/open B", "hello")
     assert (frames[0]["conversationId"], frames[0]["autonomyMode"]) == ("C9", "ask")
-    shown = capsys.readouterr()
+    shown = _shown(capsys)
     assert shown.err == "no such chat: B\n"
     assert "session=B" not in shown.out
 
@@ -81,7 +92,7 @@ def test_a_backend_error_is_not_a_wrong_id(chat, fake_ws, fake_api, capsys) -> N
     fake_api.handlers["/api/sessions/A/messages"] = lambda _req: (502, {"detail": "Bad day"})
     _code, frames, _prompts = chat("/open A", "hello")
     assert frames[0]["conversationId"] == "A"
-    shown = capsys.readouterr()
+    shown = _shown(capsys)
     assert shown.err == "could not load the chat history: HTTP 502: Bad day\n"
     assert f"web: {fake_ws.url}/coco?session=A" in shown.out
 
@@ -92,7 +103,7 @@ def test_a_failed_token_refresh_is_not_a_wrong_id(chat, fake_api, capsys) -> Non
     fake_api.handlers["/api/auth/cli/refresh"] = lambda req: next(answers, None) or refresh(req)
     _code, frames, _prompts = chat("hello", conversation="C9")
     assert frames[0]["conversationId"] == "C9"
-    assert capsys.readouterr().err == "could not load the chat history: HTTP 404\n"
+    assert _shown(capsys).err == "could not load the chat history: HTTP 404\n"
 
 
 def test_a_slow_answer_still_opens_the_chat(chat, fake_api, capsys, monkeypatch) -> None:
@@ -104,18 +115,18 @@ def test_a_slow_answer_still_opens_the_chat(chat, fake_api, capsys, monkeypatch)
     finally:
         late.set()
     assert frames[0]["conversationId"] == "A"
-    assert capsys.readouterr().err == "could not load the chat history: request timed out\n"
+    assert _shown(capsys).err == "could not load the chat history: request timed out\n"
 
 
 def test_an_empty_chat_says_so(chat, capsys) -> None:
     chat("/open C9")
-    assert capsys.readouterr().out.startswith("no messages in this chat yet\nweb: ")
+    assert _shown(capsys).out.startswith("no messages in this chat yet\nweb: ")
 
 
 def test_a_running_turn_is_reported_and_not_waited_for(chat, fake_api, capsys) -> None:
     fake_api.handlers["/api/sessions/A/messages"] = lambda _req: (200, _history(1, running=True))
     chat("/open A")
-    assert capsys.readouterr().out.startswith(
+    assert _shown(capsys).out.startswith(
         "user: message 1\n"
         "Coco still works on this chat; open it again later to see the answer.\n"
         "web: "
@@ -132,7 +143,7 @@ def test_tool_rows_are_left_out_and_server_text_is_cleaned(chat, fake_api, capsy
     ]
     fake_api.handlers["/api/sessions/A/messages"] = lambda _req: (200, {"messages": rows})
     chat("/open A")
-    assert capsys.readouterr().out.startswith("user: hi [31mred ***\nassistant: two\nlines\nweb: ")
+    assert _shown(capsys).out.startswith("user: hi [31mred ***\nassistant: two\nlines\nweb: ")
 
 
 @pytest.fixture
@@ -155,7 +166,7 @@ def test_the_picker_opens_the_chosen_chat(chat, fake_api, two_chats, capsys, com
     _code, frames, prompts = chat(command, "2", "hello")
     assert frames[0]["conversationId"] == "B"
     assert prompts[:3] == ["> ", _PICK, "> "]
-    assert capsys.readouterr().out.startswith(two_chats + "user: message 1\nweb: ")
+    assert _shown(capsys).out.startswith(two_chats + "user: message 1\nweb: ")
     assert any(r["path"] == "/api/conversations?limit=10" for r in fake_api.requests)
 
 
@@ -168,7 +179,7 @@ def test_a_number_that_is_not_in_the_list_is_asked_again(chat, two_chats, capsys
     _code, frames, prompts = chat("/chats", "0", "3", "x", "1", "hello")
     assert frames[0]["conversationId"] == "A"
     assert prompts.count(_PICK) == 4
-    assert capsys.readouterr().err == "type a number from 1 to 2\n" * 3
+    assert _shown(capsys).err == "type a number from 1 to 2\n" * 3
 
 
 def test_without_a_terminal_the_list_is_printed_and_nothing_is_asked(
@@ -177,7 +188,7 @@ def test_without_a_terminal_the_list_is_printed_and_nothing_is_asked(
     _code, frames, prompts = chat("/chats", "hello", interactive=False)
     assert _PICK not in prompts
     assert frames[0]["startNew"] is True
-    assert capsys.readouterr().out.startswith(two_chats + "hi there")
+    assert _shown(capsys).out.startswith(two_chats + "hi there")
 
 
 @pytest.mark.parametrize(
@@ -191,7 +202,7 @@ def test_no_list_means_no_question(chat, fake_api, capsys, answer, out, err) -> 
     fake_api.handlers["/api/conversations"] = lambda _req: answer
     _code, _frames, prompts = chat("/chats")
     assert prompts == ["> ", "> "]
-    shown = capsys.readouterr()
+    shown = _shown(capsys)
     assert (shown.out, shown.err) == (out, err)
 
 
@@ -201,7 +212,7 @@ def test_conversation_at_start_prints_the_history_before_the_prompt(
     fake_api.handlers["/api/sessions/A/messages"] = lambda _req: (200, _history(2))
     code, frames, _prompts = chat("hello", conversation="A", interactive=False)
     assert (code, frames[0]["conversationId"]) == (Exit.OK, "A")
-    assert capsys.readouterr().out.startswith(
+    assert _shown(capsys).out.startswith(
         f"user: message 1\nassistant: message 2\nweb: {fake_ws.url}/coco?session=A\n"
     )
 
@@ -209,7 +220,7 @@ def test_conversation_at_start_prints_the_history_before_the_prompt(
 def test_a_wrong_conversation_at_start_ends_a_script(chat, fake_ws, capsys) -> None:
     code, frames, prompts = chat("hello", conversation="nope", interactive=False)
     assert (code, frames, prompts) == (Exit.BACKEND, [], [])
-    assert capsys.readouterr().err == "no such chat: nope\n"
+    assert _shown(capsys).err == "no such chat: nope\n"
     assert fake_ws.conns == []
 
 
@@ -217,7 +228,7 @@ def test_a_wrong_conversation_at_start_gives_a_person_a_new_chat(chat, capsys) -
     code, frames, _prompts = chat("hello", conversation="nope")
     assert (code, frames[0]["startNew"]) == (Exit.OK, True)
     assert "conversationId" not in frames[0]
-    shown = capsys.readouterr()
+    shown = _shown(capsys)
     assert shown.err == "no such chat: nope\n"
     assert shown.out.startswith("new conversation\n")
 
@@ -226,14 +237,14 @@ def test_a_network_error_at_start_still_opens_the_chat(chat, fake_api, capsys) -
     fake_api.handlers["/api/sessions/A/messages"] = lambda _req: (503, {})
     _code, frames, _prompts = chat("hello", conversation="A", interactive=False)
     assert frames[0]["conversationId"] == "A"
-    assert capsys.readouterr().err == "could not load the chat history: HTTP 503\n"
+    assert _shown(capsys).err == "could not load the chat history: HTTP 503\n"
 
 
 def test_a_dead_login_found_while_loading_ends_at_auth(chat, fake_ws, fake_api, capsys) -> None:
     fake_api.handlers["/api/sessions/A/messages"] = lambda _req: (401, {"detail": "invalid_grant"})
     code, _frames, _prompts = chat("/open A")
     assert code == Exit.AUTH
-    assert "coco login" in capsys.readouterr().err
+    assert "coco login" in _shown(capsys).err
     assert load(fake_ws.url) is None
 
 

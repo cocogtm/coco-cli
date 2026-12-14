@@ -16,10 +16,19 @@ Upgrade: `uv tool upgrade joinco` / `pipx upgrade joinco`. Uninstall: `uv tool u
 ## Commands
 
 - `coco login [--no-browser]` / `coco logout` / `coco whoami` - browser PKCE login, revoke, identity (name, email, company)
-- `coco` - streaming chat REPL (`/new`, `/chats`, `/open [<id>]`, `/mode ask|autonomous`, `/attach [path]`, `/stop-run`, `/quit`; Ctrl-C cancels a turn; global `--conversation <id>`). Approvals, choices, text questions and strategy cards, company-profile reviews and run approvals are answered in the terminal on a TTY.
+- `coco` - streaming chat REPL (`/new`, `/chats`, `/open [<id>]`, `/mode [safe|ask|autonomous]`, `/attach [path]`, `/stop-run`, `/quit`; Ctrl-C cancels a turn; global `--conversation <id>`). Approvals, choices, text questions and strategy cards, company-profile reviews and run approvals are answered in the terminal on a TTY.
   - When an approval card cuts a long value, it says how many characters are hidden. Answer `v` to see the full text before you decide.
   - `/open <id>` and `--conversation <id>` print the last 10 messages of the chat and its `web:` link; `coco chats show <id>` prints all of them. If the history cannot be loaded (or Ctrl-C stops the load), the chat still opens.
   - `/chats`, or `/open` without an id, lists the 10 most recent chats; type a number to open one, or press Enter to cancel. Without a terminal it only prints the list.
+  - The mode says what Coco may do without a question. `coco`, `/new`, `/open` and `/mode` show the mode and where it comes from, for example `mode: autonomous (account default)`.
+
+    | Mode | What it means |
+    |---|---|
+    | `safe` | Research and drafts only; Coco asks before external actions. |
+    | `ask` | Coco asks before actions that write. |
+    | `autonomous` | CRM updates, lists, notes and drafts run without asking; sending or launching outreach still asks. |
+
+    `/mode <value>` saves the mode for the open chat at once. A new chat gets it with its first message, and `/new` keeps it. `/open` uses the mode of the opened chat. In Safe and Ask, each message also saves the shown mode for its chat, so a change of the account default does not make that chat less strict. If the server does not answer, the CLI shows `mode: unknown` and the reason; the chat still works in the mode that the server has. Without a terminal, the mode goes to stderr.
   - An unknown id gives `no such chat` and the current chat stays open. `coco --conversation <unknown id>` starts a new chat on a terminal and exits with code 1 without one.
 - `coco open <page>` - open a Coco page in the browser (same-origin app paths only)
 - `coco strategies list [--status <status>] [--include-archived] | show <id> | pause <id> [--reason <text>] [--note <text>] | resume <id> [--note <text>] | run <id>`
