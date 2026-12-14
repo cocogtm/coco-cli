@@ -43,7 +43,7 @@ Upgrade: `uv tool upgrade joinco` / `pipx upgrade joinco`. Uninstall: `uv tool u
     | `q` | Stop; the other reviews stay open. |
     | `v` | Show the full text, when a value is cut. |
 
-    At the start and after `/new`, one line says how many reviews wait. A review that Coco sends during a turn is asked after the answer of that turn. If a save fails, the CLI says `not saved` and the review does not count as answered. Without a terminal, the CLI prints the web link.
+    At the start and after `/new`, one line says how many reviews wait, and how many other items `coco pending list` shows. Without such items there is no line. A review that Coco sends during a turn is asked after the answer of that turn. If a save fails, the CLI says `not saved` and the review does not count as answered. Without a terminal, the CLI prints the web link.
   - `/open <id>` and `--conversation <id>` print the last 10 messages of the chat and its `web:` link; `coco chats show <id>` prints all of them. If the history cannot be loaded (or Ctrl-C stops the load), the chat still opens.
   - `/chats`, or `/open` without an id, lists the 10 most recent chats; type a number to open one, or press Enter to cancel. Without a terminal it only prints the list.
   - The mode says what Coco may do without a question. `coco`, `/new`, `/open` and `/mode` show the mode and where it comes from, for example `mode: autonomous (account default)`.
@@ -91,11 +91,26 @@ Upgrade: `uv tool upgrade joinco` / `pipx upgrade joinco`. Uninstall: `uv tool u
   - `<ref>` is the ref that `list` shows, or the first characters of its id (at least 4). When several tasks match, the CLI lists them and changes nothing.
   - `--repeat` takes `daily`, `weekdays`, `weekly on Tue` or `monthly on 15`, each with an optional `at 14:30` (default 09:00). The time zone is UTC, as in the web app, unless you give `--timezone Europe/Berlin`.
   - `pause`, `resume` and `delete` are for your own repeating tasks, as in the web app. `delete` also removes the schedule and the run history and cannot be undone. `execute`, `done` and `decline` are for tasks that do not repeat.
+- `coco pending list | show <id> | approve <id> | reject <id>` - what waits for your decision outside a chat ("Waiting on you" in the web app)
+  - `list` shows the id, the kind, the age, the end time and the title. `<id>` can be its first characters (at least 4). When several items match, the CLI lists them and changes nothing.
+
+    | Kind | `approve` | `reject` |
+    |---|---|---|
+    | strategy draft | Approves the draft and starts one run now. | Closes the draft; this cannot be undone. |
+    | action approval (a step of a strategy run) | Records the approval. At present the server does not do the action after it, and the run ends as failed. | The run ends as failed. |
+    | belief proposal, meta proposal | Confirms or applies it, as in `/review`. | Nothing changes. |
+    | captured write (of a task) | Coco executes the write. | Coco does not make the change. |
+    | paused strategy | Use `coco strategies resume <id>`. | - |
+    | other kinds | Only in the web app; the CLI prints the link. | - |
+
+  - `show` prints the full content and cuts nothing. If the server itself cut a value of a captured write, the CLI says so.
+  - `approve` and `reject` print the same content and then always ask. Without a terminal the CLI refuses both, also with `--yes`.
+  - The CLI reads the item again after your answer. If it changed or no longer waits, nothing is sent. If the server does not do what you said, the CLI shows the answer of the server and exits with code 1.
 - `coco chats list [--limit <n>] [--offset <n>] | show <id> | delete <id>`
 
 `coco --help` and `coco <command> --help` explain each command and option. On a terminal, an empty list prints one line, for example `no tasks found`; in a pipe it prints nothing.
 
-Read commands take `--json`; write commands prompt for confirmation; `--yes` skips the prompt only when stdin is not a terminal (on a terminal it always prompts). Global flags: `--app <url>`, `--conversation <id>`.
+Read commands take `--json`; write commands prompt for confirmation; `--yes` skips the prompt only when stdin is not a terminal (on a terminal it always prompts), and never for `coco pending` or for `run` on a draft. Global flags: `--app <url>`, `--conversation <id>`.
 
 Credentials live in `~/.config/coco/credentials.json` (mode 0600); the access token is held in memory only.
 

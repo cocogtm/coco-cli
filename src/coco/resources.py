@@ -58,6 +58,10 @@ def run(app: str, args, *, access=None) -> int:
     if args.cmd == "tasks" and hasattr(args, "ref"):
         args.ref = args.ref.strip().lower()
     try:
+        if args.cmd == "pending":
+            from coco import pending  # it uses this module
+
+            return pending.run(access, args)
         if acting:
             args.task = _find_task(access, args.ref)
         if strategy:
@@ -176,8 +180,11 @@ def _long_enough(ref: str, noun: str) -> None:
         raise ApiError(f"'{ref}' is too short; use at least {_MIN_REF} characters of the {noun} id")
 
 
-def _one_match(ref: str, rows: list, nouns: tuple[str, str], fields: tuple[str, str]) -> dict:
-    """The one row whose id starts with `ref`, else ApiError with a sentence; fields: id, status."""
+def _one_match(ref: str, rows: list, nouns: tuple[str, ...], fields: tuple[str, str]) -> dict:
+    """The one row whose id starts with `ref`, else ApiError with a sentence; fields: id, status.
+
+    nouns: one row, the command, and the rows when that is another word than the command.
+    """
     source, digits = _ref_parts(ref)
     key, status = fields
     found = []
@@ -190,7 +197,7 @@ def _one_match(ref: str, rows: list, nouns: tuple[str, str], fields: tuple[str, 
         raise ApiError(f"no {nouns[0]} matches '{ref}'; see `coco {nouns[1]} list`")
     if len(found) > 1:
         shown = ["\t".join((r[key], _cell(r, status), _title(r))) for r in found]
-        head = f"{len(found)} {nouns[1]} match '{ref}'; type more characters of the id:"
+        head = f"{len(found)} {nouns[-1]} match '{ref}'; type more characters of the id:"
         raise ApiError("\n".join([head, *shown]))
     return found[0]
 
