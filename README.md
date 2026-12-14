@@ -29,6 +29,18 @@ Upgrade: `uv tool upgrade joinco` / `pipx upgrade joinco`. Uninstall: `uv tool u
     | `autonomous` | CRM updates, lists, notes and drafts run without asking; sending or launching outreach still asks. |
 
     `/mode <value>` saves the mode for the open chat at once. A new chat gets it with its first message, and `/new` keeps it. `/open` uses the mode of the opened chat. In Safe and Ask, each message also saves the shown mode for its chat, so a change of the account default does not make that chat less strict. If the server does not answer, the CLI shows `mode: unknown` and the reason; the chat still works in the mode that the server has. Without a terminal, the mode goes to stderr.
+  - Keys on a terminal:
+
+    | Key | What it does |
+    |---|---|
+    | Enter | Send the message, or answer the question. |
+    | `\` then Enter, or Alt+Enter | Start a new line in the message. |
+    | Left, Right, Home, End, Backspace, Delete | Move and correct. |
+    | Up, Down | Move between the lines of a message, then through the messages and commands of this session. |
+    | Ctrl-C | End the session at `> ` and at the chat list; cancel the turn while Coco works or asks. |
+    | Ctrl-D on an empty line | End the session at `> `; close the chat list; cancel the turn at a question. |
+
+    A pasted text with several lines is one message, and only Enter sends it. Text that you type or paste before a question appears never answers it. The history is not saved to disk, and answers to questions are not in it. With piped input, with `TERM=dumb` or when the output goes to a file, there is no editor: each line is one message.
   - An unknown id gives `no such chat` and the current chat stays open. `coco --conversation <unknown id>` starts a new chat on a terminal and exits with code 1 without one.
 - `coco open <page>` - open a Coco page in the browser (same-origin app paths only)
 - `coco strategies list [--status <status>] [--include-archived] | show <id> | pause <id> [--reason <text>] [--note <text>] | resume <id> [--note <text>] | run <id>`
