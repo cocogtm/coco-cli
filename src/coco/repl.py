@@ -7,10 +7,12 @@ import signal
 import sys
 import threading
 import urllib.parse
+from dataclasses import dataclass
 
 from coco import (
     autonomy,
     cards,
+    credits,
     creds,
     filecmds,
     files,
@@ -60,6 +62,12 @@ _MODE_WAIT = 3  # seconds the prompt waits for the mode, a token refresh include
 # the server pushes these at connect, with no conversationId: never the answer to a chat
 _INTERRUPTED = "request interrupted; resend"
 _PARTLY_RAN = "request interrupted; it may have partly run - check before resending"
+_NO_RETRY = "There is no failed turn to retry. Nothing was sent."
+_RETRY_GONE = (
+    "This failed turn can no longer be retried safely: the connection to Coco is a new one. Nothing was "
+    "sent. You can send the message again as a new one."
+)
+_RETRY_FLOOR = 60  # seconds of JWT left below which even an open retry gives its socket up
 _LOST_CHAT = "session_not_found"  # the chat server does not know the id; it never started the turn
 _SIDE_EFFECT_KINDS = frozenset({"autonomous_action", "artifact_ready"})
 
@@ -91,6 +99,17 @@ class _Stop(Exception):
 
     def __init__(self, code: int) -> None:
         self.code = code
+
+
+@dataclass(frozen=True)
+class _FailedTurn:
+    """A turn that the server lets run again: once, and only on the socket that it failed on."""
+
+    frame: dict
+    turn_id: str
+    client: WsClient
+    mode: str | None
+    resume_at: int | None  # the balance that a paused turn waits for
 
 
 _RETRY = object()  # a stale card reader released stdin without reading: the prompt reads itself
@@ -159,6 +178,13 @@ class Repl:
         self._left_chat = False  # this turn's chat was lost; the mode of a new chat is not shown yet
         self._approved_run: tuple[str, str] | None = None  # (grant id, its chat): starts after the turn
         self._started_runs: set[str] = set()  # at most one start message for each grant
+        self._frame: dict = {}  # the chat frame of the running turn
+        self._failed: _FailedTurn | None = None  # what /retry sends
+        self._retry_told = False
+        self._balance: float | None = None
+        self._balances = 0  # how many were seen: a lookup that was overtaken by a turn is old
+        self._level = 0  # of the last balance (credits.level)
+        self._warn = False  # the balance crossed a limit and the user is not told yet
 
     async def _prompt(self) -> str:
         """read_line on a daemon thread, so the loop keeps parsing the socket while the prompt waits."""
@@ -175,6 +201,8 @@ class Repl:
             if line is not _RETRY:
                 self._not_sent(line)
         await self._say_expired()
+        self._say_retry()
+        self._say_credits()
         self._say_reviews()
         self._at_prompt = True
         try:
@@ -335,6 +363,7 @@ class Repl:
                 if status is not None:
                     return status
                 self._count_reviews(runner.get_loop())
+                self._look_up_credits(runner.get_loop())
                 try:
                     if self._client is None:  # the connect error is on the screen; do not wait again
                         self._print_mode(start=True)
@@ -346,7 +375,9 @@ class Repl:
                     try:
                         if self._reported != "blocked":
                             self._report("idle")
-                        status = runner.run(self._refresh_if_low(_IDLE_REFRESH))
+                        status = runner.run(
+                            self._refresh_if_low(_RETRY_FLOOR if self._retry_open() else _IDLE_REFRESH)
+                        )
                         if status is not None:
                             code = status
                             break
@@ -376,11 +407,17 @@ class Repl:
                     if name == "/stop-run":
                         cards.stop_run(self.access.request, self.conversation_id)
                         continue
+                    failed = None
                     if name:
                         try:
-                            if name == "/new":
+                            if name == "/retry":
+                                failed = runner.run(self._retry_command())
+                            elif name == "/credits":
+                                runner.run(self._credits_command())
+                            elif name == "/new":
                                 runner.run(self._new_command())
                                 self._count_reviews(runner.get_loop())
+                                self._look_up_credits(runner.get_loop())
                             elif name == "/review":
                                 runner.run(self._review_command())
                             elif name == "/mode":
@@ -397,10 +434,11 @@ class Repl:
                         except KeyboardInterrupt:  # at the picker, as at `> `
                             out("")
                             break
-                        continue
+                        if failed is None:
+                            continue
                     try:
                         self._report("working")
-                        status = runner.run(self._turn(text))
+                        status = runner.run(self._turn(text, failed))
                         while status is None and runner.run(self._run_may_start()):
                             status = runner.run(self._turn(cards.START_RUN))
                         if status is None and self._left_chat:
@@ -445,6 +483,7 @@ class Repl:
         self.conversation_id = None
         self._files = []
         self._started = False
+        self._failed = None
         out("new conversation")
         await self._show_mode()
 
@@ -498,6 +537,7 @@ class Repl:
             err(f"could not load the chat history: {exc}")
         self.conversation_id = chat_id
         self._started = True
+        self._failed = None
         self.mode = None
         self._files = filecmds.of_history(history)
         if history is not None:
@@ -552,14 +592,17 @@ class Repl:
         if first is not None:
             self._handle_close(*first)
 
-    async def _turn(self, text: str) -> int | None:
+    async def _turn(self, text: str, failed: _FailedTurn | None = None) -> int | None:
+        """One turn; with `failed` the same turn again, as resendLastUserMessage of the web app."""
+        self._failed = None  # as on the server: a new turn ends what could be retried
         if self._owed is not None or self._owed_first:
             # a cancelled turn's late complete would end this one on a reused socket: start on a fresh one
             if self._owed_first and not self.conversation_id:
                 self._started = False  # the cancelled first chat never started a conversation: this one must
             self._owed, self._owed_first, self._resume = None, False, None
             await self._drop()
-        frame = self._chat_frame(text)
+        frame = self._chat_frame(text) if failed is None else {**failed.frame, "retryTurnId": failed.turn_id}
+        self._frame = frame
         self._new_chat = bool(frame.get("startNew"))
         self._first_chat = self._new_chat
         self._streamed = False
@@ -574,7 +617,10 @@ class Repl:
         while plain_drops < 3:
             try:
                 status = await self._open()
-                if status is None and not sent:
+                if status is None and failed is not None and self._client is not failed.client:
+                    err(_RETRY_GONE)
+                    return None
+                if status is None and not sent and failed is None:
                     status = await self._refresh_if_low(_SEND_REFRESH)
             except asyncio.CancelledError:
                 await self._drop()  # a connect cut short leaves no half-open session behind
@@ -587,7 +633,7 @@ class Repl:
                 if not sent:
                     sent = True  # a send that raises may already have written it: never resend
                     await self._client.send(frame)
-                    if "attachments" in frame:
+                    if "attachments" in frame and failed is None:
                         self.attachments = []  # cleared only once the chat frame is out
                     self._started = True
                     self._new_chat = False
@@ -660,6 +706,111 @@ class Repl:
             chat = "" if run[1] == self.conversation_id else f"open its chat with /open {run[1]} and "
             err(f"The run is approved, but it did not start. To start it, {chat}send a message. /stop-run stops it.")
 
+    def _keep_failed(self, frame: dict) -> None:
+        """The turn ended with an error: keep it for /retry when the server says that it can run again."""
+        turn_id, pause = frame.get("turnId"), credits.pause(frame)
+        again = frame.get("retryable") is True and frame.get("code") != "turn_interrupted"
+        if pause is not None:
+            again = pause.resumable
+        again = again and isinstance(turn_id, str) and turn_id.strip() != ""
+        if pause is not None:
+            self._set_balance(pause.balance)
+            err("Turn paused. " + (credits.paused(pause.needed, pause.resume_at) if again else credits.NOT_SAFE))
+            err(credits.billing(self.app))
+        if again:
+            resume_at = None if pause is None else pause.resume_at
+            self._failed = _FailedTurn(self._frame, turn_id, self._client, self.mode, resume_at)
+            self._retry_told = False
+
+    def _retry_open(self) -> bool:
+        failed = self._failed
+        return failed is not None and failed.client is self._client and not failed.client.closed
+
+    def _say_retry(self) -> None:
+        """Once, before the prompt: here the turn is really over and its socket is still the same."""
+        if not self.interactive or self._retry_told or not self._retry_open():
+            return
+        self._retry_told = True
+        resume_at = self._failed.resume_at
+        if resume_at is None:
+            out("Type /retry to run the failed turn again.")
+        else:
+            out(f"When your balance reaches {resume_at:,}, type /retry to continue the paused turn.")
+
+    async def _retry_command(self) -> _FailedTurn | None:
+        """The turn to send again, or None after a line that says why not."""
+        failed = self._failed
+        if failed is None:
+            err(_NO_RETRY)
+            return None
+        if not self._retry_open():
+            self._failed = None
+            err(_RETRY_GONE)
+            return None
+        if failed.mode is not None and self.mode != failed.mode:  # the server refuses another mode
+            err(f"The failed turn ran in the mode {failed.mode}. Type /mode {failed.mode} and then /retry, "
+                "or send the message again as a new one. Nothing was sent.")
+            return None
+        if failed.resume_at is not None and (self._balance is None or self._balance < failed.resume_at):
+            try:
+                found = await self._load(lambda: credits.lookup(self.access, _LOAD_TIMEOUT))
+            except (ApiError, AuthError):
+                err("Couldn’t refresh balance. Try again.")
+                return None
+            self._set_balance(found["balance"])
+            if self._balance < failed.resume_at:
+                err(credits.paused(failed.resume_at - self._balance, failed.resume_at))
+                return None
+        return failed
+
+    def _look_up_credits(self, loop: asyncio.AbstractEventLoop) -> None:
+        """The balance at the start of a chat. Nothing waits for it, and a failure is silent."""
+        if not self.interactive:
+            return
+        seen = self._balances
+
+        def found(balance: float) -> None:
+            if self._balances == seen:
+                self._set_balance(balance, start=True)
+
+        def work() -> None:
+            try:
+                balance = credits.lookup(self.access, _LOAD_TIMEOUT)["balance"]
+                loop.call_soon_threadsafe(found, balance)
+            except Exception:  # noqa: BLE001, S110 - a dead login or a closed loop is reported elsewhere
+                pass
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _set_balance(self, balance: float, start: bool = False) -> None:
+        """Note a balance; a warning is due at the start of a chat and when it crosses a limit."""
+        level = credits.level(balance)
+        self._warn = level > 0 and (start or self._warn or level > self._level)
+        self._balance, self._level = balance, level
+        self._balances += 1
+        if self._at_prompt and self._editor is not None and self._editor.draws:
+            self._say_credits()  # above the open prompt; else before the next one
+
+    def _say_credits(self) -> None:
+        due, self._warn = self._warn, False
+        if due:
+            (out if self.interactive else err)(credits.warning(self.app, self._balance))
+
+    async def _credits_command(self) -> None:
+        try:
+            found = await self._load(lambda: credits.lookup(self.access, _LOAD_TIMEOUT))
+        except (ApiError, AuthError) as exc:
+            err(f"{credits.UNAVAILABLE}: {exc}")
+            return
+        self._set_balance(found["balance"])
+        self._warn = False  # it is in the next lines
+        credits.show(self.app, found["balance"])
+
+    def _new_client(self) -> WsClient:
+        client = WsClient(self.app, self.access)
+        client.on_balance = self._set_balance
+        return client
+
     async def _mid_turn_close(self, exc: BaseException) -> int | None:
         """A close with no terminal frame: the server cancelled the turn, so never replay it.
 
@@ -723,7 +874,7 @@ class Repl:
             self._resume = (client.session_token, client.last_seq)
         if client is not None:
             await client.close()  # the old reader goes with it
-        self._client = WsClient(self.app, self.access)
+        self._client = self._new_client()
         resume = self._resume
         self._resume = None
         new_chat = self._new_chat or self.conversation_id is not None  # as the web: no onboarding picker mid-chat
@@ -743,7 +894,7 @@ class Repl:
                 if status is not None:
                     return status
                 await self._drop()
-                self._client = WsClient(self.app, self.access)
+                self._client = self._new_client()
             except AuthRejected:
                 attempt += 1
                 if attempt >= 2:
@@ -843,7 +994,7 @@ class Repl:
     async def _interrupted(self) -> int | None:
         self.access.invalidate()
         await self._drop()
-        self._client = WsClient(self.app, self.access)
+        self._client = self._new_client()
         try:
             await self._client.connect()
         except AuthRejected:
@@ -919,6 +1070,7 @@ class Repl:
                 if code is not None:
                     line += f" ({code})"
                 err(line)
+                self._keep_failed(frame)
                 return True
             if kind == "cancelled":
                 self._owed = self.conversation_id  # server may still emit that turn's complete

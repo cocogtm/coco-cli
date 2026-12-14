@@ -29,14 +29,18 @@ def lookup(access: AccessToken, chat_id: str | None, timeout: float) -> tuple[st
         data = access.request("GET", _path(chat_id), timeout=timeout)
         mode = _mode(data)
         return mode, SAVED if data.get("overrideMode") else _DEFAULT, ""
-    user = (_jwt_payload(access.get()) or {}).get("sub")
-    if not isinstance(user, str) or user == "":
-        raise ApiError("no user id in the login")
-    path = "/api/settings/" + urllib.parse.quote(user, safe="")
-    data = access.request("GET", path, timeout=timeout)
+    data = access.request("GET", "/api/settings/" + user_path(access), timeout=timeout)
     mode, company = _mode(data), data.get("companyName")
     company = " ".join(redact_text(clean(company)).split()) if isinstance(company, str) else ""
     return mode, _DEFAULT, company[:_MAX_COMPANY]
+
+
+def user_path(access: AccessToken) -> str:
+    """The user id of the login, as a part of a path."""
+    user = (_jwt_payload(access.get()) or {}).get("sub")
+    if not isinstance(user, str) or user == "":
+        raise ApiError("no user id in the login")
+    return urllib.parse.quote(user, safe="")
 
 
 def store(access: AccessToken, chat_id: str, mode: str, timeout: float) -> None:
