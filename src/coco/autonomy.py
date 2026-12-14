@@ -6,6 +6,7 @@ import urllib.parse
 
 from coco.authapi import AccessToken, ApiError
 from coco.commands import _jwt_payload
+from coco.output import clean, redact_text
 
 MODES = ("safe", "ask", "autonomous")
 STRICT = ("safe", "ask")
@@ -16,19 +17,26 @@ AUTONOMOUS = (
 )
 SAVED = "saved for this chat"
 _DEFAULT = "account default"
+_MAX_COMPANY = 60
 
 
-def lookup(access: AccessToken, chat_id: str | None, timeout: float) -> tuple[str, str]:
-    """(mode, where it comes from) of a chat, or of a new chat when there is no id yet."""
+def lookup(access: AccessToken, chat_id: str | None, timeout: float) -> tuple[str, str, str]:
+    """(mode, where it comes from, company) of a chat, or of a new chat when there is no id yet.
+
+    Only the account settings have the company name; for a chat with an id it is empty.
+    """
     if chat_id:
         data = access.request("GET", _path(chat_id), timeout=timeout)
         mode = _mode(data)
-        return mode, SAVED if data.get("overrideMode") else _DEFAULT
+        return mode, SAVED if data.get("overrideMode") else _DEFAULT, ""
     user = (_jwt_payload(access.get()) or {}).get("sub")
     if not isinstance(user, str) or user == "":
         raise ApiError("no user id in the login")
     path = "/api/settings/" + urllib.parse.quote(user, safe="")
-    return _mode(access.request("GET", path, timeout=timeout)), _DEFAULT
+    data = access.request("GET", path, timeout=timeout)
+    mode, company = _mode(data), data.get("companyName")
+    company = " ".join(redact_text(clean(company)).split()) if isinstance(company, str) else ""
+    return mode, _DEFAULT, company[:_MAX_COMPANY]
 
 
 def store(access: AccessToken, chat_id: str, mode: str, timeout: float) -> None:

@@ -7,7 +7,7 @@ import json
 
 from coco import authapi, creds
 from coco.config import Exit
-from coco.output import err, out
+from coco.output import err, out, redact_obj
 
 _EXPIRED = "Your CLI login expired or was revoked. Run `coco login`."
 _CLAIMS = ("email", "sub", "workspace", "workspaceId", "org_id")
@@ -89,7 +89,7 @@ def _profile(app: str, sub: object, token: str) -> list[tuple[str, str]]:
     return rows
 
 
-def whoami(app: str) -> int:
+def whoami(app: str, *, as_json: bool = False) -> int:
     entry = creds.load(app)
     if entry is None:
         err("not signed in")
@@ -108,16 +108,15 @@ def whoami(app: str) -> int:
     if payload is None:
         err("malformed token")
         return Exit.PROTOCOL
-    lines = [app]
-    profile = _profile(app, payload.get("sub"), token)
-    lines.extend(f"{label}: {value}" for label, value in profile)
-    shown = {label for label, _ in profile}
+    shown = dict(_profile(app, payload.get("sub"), token))
     for key in _CLAIMS:
-        if key not in payload or key in shown:
+        value = payload.get(key)
+        if key in shown or value is None or isinstance(value, (dict, list)):
             continue
-        value = payload[key]
-        if value is None or isinstance(value, (dict, list)):
-            continue
-        lines.append(f"{key}: {value}")
-    out("\n".join(lines))
+        shown[key] = value
+    if as_json:
+        data = redact_obj({"app": app, **shown})
+        out(json.dumps(data, sort_keys=True, indent=2), redacted=True)
+    else:
+        out("\n".join([app, *(f"{key}: {value}" for key, value in shown.items())]))
     return Exit.OK

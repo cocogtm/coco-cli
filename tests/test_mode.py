@@ -101,7 +101,9 @@ def chat(backend, fake_ws, fake_api):
 
 
 def _mode_lines(text: str) -> list[str]:
-    return [line for line in text.splitlines() if line.startswith("mode: ")]
+    """Without the hint at the end of the start line; test_help.py has that line."""
+    lines = [line for line in text.splitlines() if line.startswith("mode: ")]
+    return [line.removesuffix(" | type /help") for line in lines]
 
 
 def _puts(fake_api) -> list[tuple[str, dict]]:

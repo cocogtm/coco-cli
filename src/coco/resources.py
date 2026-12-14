@@ -426,15 +426,17 @@ def _human(args, payload) -> None:
     sub = args.sub
     if cmd == "strategies" and sub == "list":
         rows = payload if isinstance(payload, list) else []
-        _table(rows, ("id", "status", "name"))
+        _table(rows, ("id", "status", "name"), "no strategies found")
         return
     if cmd == "tasks" and sub == "list":
-        _table(_rows(payload, "tasks"), ("ref", "boardStatus", "urgency", "title"))
+        fields = ("ref", "boardStatus", "urgency", "title")
+        _table(_rows(payload, "tasks"), fields, "no tasks found")
         return
     if cmd == "chats" and sub == "list":
         _table(
             _rows(payload, "conversations"),
             ("session_id", "last_updated", "message_count", "preview"),
+            "no chats found",
         )
         return
     if cmd == "strategies" and sub == "show":
@@ -446,6 +448,8 @@ def _human(args, payload) -> None:
         _counts(payload)
         return
     if cmd == "chats" and sub == "show":
+        if not _rows(payload, "messages"):
+            _say_empty("no messages in this chat yet")
         _messages(payload)
 
 
@@ -456,7 +460,15 @@ def _rows(payload, key: str) -> list:
     return rows if isinstance(rows, list) else []
 
 
-def _table(rows: list, fields: tuple[str, ...]) -> None:
+def _say_empty(line: str) -> None:
+    """Only for a person: a script that counts lines must still see none."""
+    if sys.stdout.isatty():
+        out(line)
+
+
+def _table(rows: list, fields: tuple[str, ...], empty: str) -> None:
+    if not rows:
+        _say_empty(empty)
     for item in rows:
         out("\t".join(_cell(item, field) for field in fields))
 

@@ -5,7 +5,7 @@ Terminal client for Coco, the GTM co-worker. Talks to the Coco backend over the 
 ## Install
 
 ```bash
-uv tool install joinco   # or: pipx install joinco (after the first PyPI release)
+uv tool install joinco   # or: pipx install joinco
 uv tool install git+https://github.com/cocogtm/coco-cli@v0.1.1   # fallback, from git
 ```
 
@@ -15,8 +15,12 @@ Upgrade: `uv tool upgrade joinco` / `pipx upgrade joinco`. Uninstall: `uv tool u
 
 ## Commands
 
-- `coco login [--no-browser]` / `coco logout` / `coco whoami` - browser PKCE login, revoke, identity (name, email, company)
-- `coco` - streaming chat REPL (`/new`, `/chats`, `/open [<id>]`, `/mode [safe|ask|autonomous]`, `/attach [path]`, `/review`, `/stop-run`, `/quit`; Ctrl-C cancels a turn; global `--conversation <id>`). Approvals, choices, text questions and strategy cards, company-profile reviews and run approvals are answered in the terminal on a TTY.
+- `coco login [--no-browser]` / `coco logout` / `coco whoami [--json]` - browser PKCE login, revoke, identity (name, email, company)
+- `coco` - streaming chat REPL (`/help`, `/new`, `/chats`, `/open [<id>]`, `/mode [safe|ask|autonomous]`, `/attach [path]`, `/review`, `/stop-run`, `/quit`; Ctrl-C cancels a turn; global `--conversation <id>`). Approvals, choices, text questions and strategy cards, company-profile reviews and run approvals are answered in the terminal on a TTY.
+  - `/help` prints the chat commands, the keys and the words for Coco. It sends nothing and costs nothing.
+  - A line that starts with `/` is a command and is never sent to Coco. For a typing error such as `/moed ask`, the CLI names the nearest command, or `/help`. A command that takes no text, such as `/new`, does not run when text follows it. Two exceptions are sent as a message: `/strategy`, `/research` and `/clear`, as in the web app, and a first word with a second `/` in it, such as `/Users/me/file.csv please read` or `/api/v1 gives 500`. To send other text that starts with `/`, put a word before it. Piped input follows the same rule.
+  - On a terminal, the first line shows your company (as in `coco whoami`), the mode, and `type /help`. With `--conversation` it has no company.
+  - `/attach` without a file lists the files that wait for the next message, or says how to use it.
   - When an approval card cuts a long value, it says how many characters are hidden. Answer `v` to see the full text before you decide.
   - What you can answer on the other cards:
 
@@ -66,13 +70,15 @@ Upgrade: `uv tool upgrade joinco` / `pipx upgrade joinco`. Uninstall: `uv tool u
   - If Coco cannot find the open chat any more, the CLI says that your message was not sent, and the next message starts a new chat. A mode that you chose with `/mode` stays, and attached files stay ready.
   - A tool line starts with `ok`, `failed`, `not run` (with the reason), `waiting` (for your approval) or `unclear` (the result is not readable).
   - An unknown id gives `no such chat` and the current chat stays open. `coco --conversation <unknown id>` starts a new chat on a terminal and exits with code 1 without one.
-- `coco open <page>` - open a Coco page in the browser (same-origin app paths only)
+- `coco open <page>` - open a Coco page in the browser (same-origin app paths only): `coco`, `chats`, `tasks`, `runs`, `dashboard`, `assets`, `insights`, `strategies`, `skills`, `integrations`, `account`, `marketplace`, `members`, `relationships`, `notifications`, or a path such as `/strategies/<id>`. An unknown page lists these names.
 - `coco strategies list [--status <status>] [--include-archived] | show <id> | pause <id> [--reason <text>] [--note <text>] | resume <id> [--note <text>] | run <id>`
 - `coco tasks list [--board-status <s>]... [--source <s>]... [--owner <o>] [--urgency <u>] [--query <text>] [--scheduled] | show <ref> | create <title> [--description <text>] [--urgency <u>] [--due <date>] [--impact <0-100>] [--effort S|M|L|XL] [--repeat <when>] [--timezone <zone>] | execute <ref> | done <ref> | decline <ref> | owner <ref> coco|user | pause <ref> | resume <ref> | delete <ref>`
   - `<ref>` is the ref that `list` shows, or the first characters of its id (at least 4). When several tasks match, the CLI lists them and changes nothing.
   - `--repeat` takes `daily`, `weekdays`, `weekly on Tue` or `monthly on 15`, each with an optional `at 14:30` (default 09:00). The time zone is UTC, as in the web app, unless you give `--timezone Europe/Berlin`.
   - `pause`, `resume` and `delete` are for your own repeating tasks, as in the web app. `delete` also removes the schedule and the run history and cannot be undone. `execute`, `done` and `decline` are for tasks that do not repeat.
 - `coco chats list [--limit <n>] [--offset <n>] | show <id> | delete <id>`
+
+`coco --help` and `coco <command> --help` explain each command and option. On a terminal, an empty list prints one line, for example `no tasks found`; in a pipe it prints nothing.
 
 Read commands take `--json`; write commands prompt for confirmation; `--yes` skips the prompt only when stdin is not a terminal (on a terminal it always prompts). Global flags: `--app <url>`, `--conversation <id>`.
 
