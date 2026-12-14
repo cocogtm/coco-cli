@@ -47,6 +47,7 @@ _MODE_WAIT = 3  # seconds the prompt waits for the mode, a token refresh include
 # the server pushes these at connect, with no conversationId: never the answer to a chat
 _INTERRUPTED = "request interrupted; resend"
 _PARTLY_RAN = "request interrupted; it may have partly run - check before resending"
+_LOST_CHAT = "session_not_found"  # the chat server does not know the id; it never started the turn
 _SIDE_EFFECT_KINDS = frozenset({"autonomous_action", "artifact_ready"})
 
 
@@ -132,6 +133,8 @@ class Repl:
         self._mode_note = "not connected"  # where the mode comes from, or why it is unknown
         self._chosen: str | None = None  # the last /mode of this session: new chats start in it
         self.attachments: list[dict] = []
+        self._sent_files: list[dict] = []  # the files of the running turn
+        self._left_chat = False  # this turn's chat was lost; the mode of a new chat is not shown yet
 
     async def _prompt(self) -> str:
         """read_line on a daemon thread, so the loop keeps parsing the socket while the prompt waits."""
@@ -352,6 +355,11 @@ class Repl:
                     try:
                         self._report("working")
                         status = runner.run(self._turn(text))
+                        if status is None and self._left_chat:
+                            runner.run(self._show_mode())
+                    except _Stop as stop:
+                        code = stop.code
+                        break
                     except KeyboardInterrupt:
                         code = _SIGINT  # Ctrl-C escaped the turn's own cancel handling
                         break
@@ -505,6 +513,8 @@ class Repl:
         self._streamed = False
         self._turn_state = cards.Turn()
         self._cancelling = False
+        self._sent_files = frame.get("attachments", [])
+        self._left_chat = False
         sent = False
         self._side_effect = False
         self._expiries = self._unavailable = 0
@@ -812,6 +822,9 @@ class Repl:
                 return True
             if kind == "error":
                 message = frame.get("message")
+                if message == _LOST_CHAT:
+                    self._leave_lost_chat()
+                    return True
                 line = "error: " + (message if isinstance(message, str) else "")
                 code = frame.get("code")
                 if code is not None:
@@ -836,6 +849,20 @@ class Repl:
                 notice(kind, describe(frame, self._card_url(frame)))
             else:
                 self._link(kind, frame)
+
+    def _leave_lost_chat(self) -> None:
+        """As the web app: forget the chat, so that the next message starts a new one."""
+        chat = f": {self.conversation_id[:80]}" if self.conversation_id else ""
+        err(f"this chat does not exist{chat}")
+        back = "Press Up to get it back." if self._editor is not None else "Type it again to send it."
+        err(f"Your message was not sent. {back}")
+        if self._sent_files:
+            self.attachments = self._sent_files
+            err("The attached files stay ready for the next message.")
+        err("The next message starts a new chat, as after `/new`. To find a chat: `coco chats list`.")
+        self.conversation_id = None
+        self._started = False
+        self._left_chat = True
 
     def _bootstrap_notice(self, frame: dict) -> bool:
         kind = frame.get("type")

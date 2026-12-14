@@ -7,6 +7,8 @@ import math
 import re
 import sys
 
+from coco import toolresult
+
 _COCO_TOKEN = re.compile(r"coco\.token\.\S+")
 _CLI_TOKEN = re.compile(r"coco_cli_[A-Za-z0-9_-]+")
 _JWT = re.compile(r"eyJ[\w-]+\.[\w-]+\.[\w-]*")
@@ -190,9 +192,10 @@ def describe(frame: dict, web_url: str = "") -> str | None:
     if kind == "tool_progress" and _text(get("toolName")) and _safe(get("line")):
         return f"  {get('toolName')}: {_safe(get('line'))}"
     if kind == "tool_result" and _text(get("toolName")):
-        first = _safe(_text(get("result")).strip().split("\n")[0])
+        label, text = toolresult.read(get("result"))
+        first = _safe(text.split("\n")[0])
         first = first if len(first) <= 120 else first[:117] + "..."
-        return f"ok {get('toolName')}: {first}" if first else f"ok {get('toolName')}"
+        return f"{label} {get('toolName')}: {first}" if first else f"{label} {get('toolName')}"
     if kind == "assistant_status" and _safe(get("content")):
         line = _safe(get("content"))
         return f"{line} (resets {_safe(get('resetsAt'))})" if _safe(get("resetsAt")) else line

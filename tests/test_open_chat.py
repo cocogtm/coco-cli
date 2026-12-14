@@ -103,7 +103,9 @@ def test_a_failed_token_refresh_is_not_a_wrong_id(chat, fake_api, capsys) -> Non
     fake_api.handlers["/api/auth/cli/refresh"] = lambda req: next(answers, None) or refresh(req)
     _code, frames, _prompts = chat("hello", conversation="C9")
     assert frames[0]["conversationId"] == "C9"
-    assert _shown(capsys).err == "could not load the chat history: HTTP 404\n"
+    assert _shown(capsys).err == (
+        "could not load the chat history: the login service refused the request\n"
+    )
 
 
 def test_a_slow_answer_still_opens_the_chat(chat, fake_api, capsys, monkeypatch) -> None:
