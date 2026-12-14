@@ -209,11 +209,12 @@ def test_human_show_keeps_fields_after_authorization_string(fake_api, cfg_home, 
 def test_token_shaped_json_keys_are_masked(fake_api, cfg_home, capsys) -> None:
     app = fake_api.url
     _sign_in(app)
-    fake_api.handlers["/api/tasks/by-ref/T1"] = lambda _r: (
+    ref = "todo:1a2b3c4d-0000-4000-8000-000000000001"
+    fake_api.handlers["/api/tasks/by-ref/" + ref.replace(":", "%3A")] = lambda _r: (
         200,
         {"id": "T1", "meta": {"coco_cli_SECRETKEY123": 1}},
     )
-    assert main(["tasks", "show", "T1", "--json", "--app", app]) == 0
+    assert main(["tasks", "show", ref, "--json", "--app", app]) == 0
     assert "SECRETKEY123" not in capsys.readouterr().out
 
 

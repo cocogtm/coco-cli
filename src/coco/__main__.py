@@ -79,8 +79,22 @@ def main(argv: list[str] | None = None) -> int:
     tasks_create.add_argument("--description")
     tasks_create.add_argument("--urgency")
     tasks_create.add_argument("--due")
-    tasks_execute = _write_parser(tasks_sub, "execute")
-    tasks_execute.add_argument("ref")
+    tasks_create.add_argument("--impact", type=int, help="0 to 100; without it Coco decides")
+    tasks_create.add_argument(
+        "--effort", type=str.upper, help="S, M, L or XL; without it Coco decides"
+    )
+    tasks_create.add_argument(
+        "--repeat",
+        help="daily, weekdays, 'weekly on Tue' or 'monthly on 15'; add 'at 14:30' (default 09:00)",
+    )
+    tasks_create.add_argument(
+        "--timezone", help="of --repeat, for example Europe/Berlin (default UTC)"
+    )
+    for name in ("execute", "done", "decline", "owner", "pause", "resume", "delete"):
+        task_parser = _write_parser(tasks_sub, name)
+        task_parser.add_argument("ref")
+        if name == "owner":
+            task_parser.add_argument("owner", choices=("coco", "user"))
 
     chats = sub.add_parser("chats", allow_abbrev=False)
     chats_sub = chats.add_subparsers(dest="sub", required=True)
@@ -93,6 +107,10 @@ def main(argv: list[str] | None = None) -> int:
     chats_delete.add_argument("id")
 
     args = parser.parse_args(argv)
+    if (args.cmd, getattr(args, "sub", None)) == ("tasks", "create"):
+        if args.timezone is not None and args.repeat is None:
+            tasks_create.error("--timezone needs --repeat")
+        args.timezone = args.timezone or "UTC"  # the web app repeats in UTC
     try:
         app = resolve_app(getattr(args, "app", None))
         if args.cmd == "login":

@@ -11,7 +11,7 @@ from datetime import UTC, datetime
 from coco import creds
 from coco.authapi import AccessToken, ApiError, ApiTimeout, AuthError, InvalidGrant
 from coco.config import Exit
-from coco.output import err, out, redact_obj, redact_text
+from coco.output import clean, err, out, redact_obj, redact_text
 
 _EXPIRED = "Your CLI login expired or was revoked. Run `coco login`."
 _COUNTS = ("runs", "events", "pendingApprovals")
@@ -21,8 +21,28 @@ _WRITES = {
     ("strategies", "resume"),
     ("strategies", "run"),
     ("tasks", "create"),
-    ("tasks", "execute"),
     ("chats", "delete"),
+}
+_MIN_REF = 4
+_UUID_DIGITS = 32
+_REPEAT = (
+    "--repeat takes daily, weekdays, weekly on <day> or monthly on <1-31>, each with "
+    "an optional `at HH:MM`"
+)
+_TASK_ACTIONS = {  # question, result, (method, path after the ref, body)
+    "done": ("mark task {} done", "marked task {} done",
+             ("POST", "/transition", {"toStatus": "completed"})),
+    "decline": ("decline task {}", "declined task {}",
+                ("POST", "/transition", {"toStatus": "cancelled"})),
+    "owner": ("change the owner of task {} to {}", "changed the owner of task {} to {}",
+              ("POST", "/owner", None)),
+    "pause": ("pause the schedule of task {}", "paused the schedule of task {}",
+              ("POST", "/pause-schedule", {})),
+    "resume": ("resume the schedule of task {}", "resumed the schedule of task {}",
+               ("POST", "/resume-schedule", {})),
+    "delete": ("This cannot be undone: delete task {}, its schedule and its run history",
+               "deleted task {}", ("DELETE", "", None)),
+    "execute": ("execute task {}", "", ("POST", "/execute", {})),
 }
 
 
@@ -34,12 +54,21 @@ def run(app: str, args, *, access=None) -> int:
             err("not signed in")
             return Exit.AUTH
         access = AccessToken(app, refresh)
-    writing = (args.cmd, args.sub) in _WRITES
-    if writing:
-        stopped = _confirm(args)
-        if stopped is not None:
-            return stopped
+    acting = args.cmd == "tasks" and args.sub in _TASK_ACTIONS
+    writing = acting or (args.cmd, args.sub) in _WRITES
+    if args.cmd == "tasks" and hasattr(args, "ref"):
+        args.ref = args.ref.strip().lower()
     try:
+        if acting:
+            args.task = _find_task(access, args.ref)
+            refusal = _not_offered(args)
+            if refusal is not None:
+                err(refusal)
+                return Exit.BACKEND
+        if writing:
+            stopped = _confirm(args)
+            if stopped is not None:
+                return stopped
         payload = _mutate(access, args) if writing else _get(access, args)
     except AuthError as exc:
         err(_EXPIRED)  # first: a store that cannot be rewritten must not hide the way out
@@ -54,6 +83,8 @@ def run(app: str, args, *, access=None) -> int:
         return Exit.TIMEOUT
     except ApiError as exc:
         err(str(exc))
+        if exc.code == "invalid_schedule":
+            err(_REPEAT)
         return Exit.BACKEND
     payload = redact_obj(payload)
     if getattr(args, "json", False):
@@ -75,12 +106,67 @@ def _get(access: AccessToken, args):
     if cmd == "tasks" and sub == "list":
         return access.request("GET", "/api/tasks", query=_tasks_query(args))
     if cmd == "tasks" and sub == "show":
-        return access.request("GET", "/api/tasks/by-ref/" + _quote(args.ref))
+        ref = args.ref if _is_full(args.ref) else _find_task(access, args.ref)["ref"]
+        return access.request("GET", "/api/tasks/by-ref/" + _quote(ref))
     if cmd == "chats" and sub == "list":
         return access.request("GET", "/api/conversations", query=_chats_query(args))
     if cmd == "chats" and sub == "show":
         return history(access, args.id)
     raise ApiError("unknown command")
+
+
+def _ref_parts(ref: str) -> tuple[str, str]:
+    """(source, hex digits of the id); the source is empty when the user typed only the id."""
+    source, _, ident = ref.lower().rpartition(":")
+    return source, ident.replace("-", "")
+
+
+def _is_full(ref: str) -> bool:
+    source, digits = _ref_parts(ref)
+    return source != "" and len(digits) == _UUID_DIGITS
+
+
+def _find_task(access: AccessToken, ref: str) -> dict:
+    """The one task that a full or short ref means, else ApiError with a sentence."""
+    if _is_full(ref):
+        payload = access.request("GET", "/api/tasks/by-ref/" + _quote(ref))
+        task = payload.get("task") if isinstance(payload, dict) else None
+        if not isinstance(task, dict) or not isinstance(task.get("ref"), str):
+            raise ApiError("invalid response")
+        return task
+    source, digits = _ref_parts(ref)
+    if len(digits) < _MIN_REF:
+        raise ApiError(f"'{ref}' is too short; use at least {_MIN_REF} characters of the task id")
+    found = []
+    for task in _rows(access.request("GET", "/api/tasks"), "tasks"):
+        if isinstance(task, dict) and isinstance(task.get("ref"), str):
+            task_source, task_digits = _ref_parts(task["ref"])
+            if task_digits.startswith(digits) and source in ("", task_source):
+                found.append(task)
+    if not found:
+        raise ApiError(f"no task matches '{ref}'; see `coco tasks list`")
+    if len(found) > 1:
+        rows = ["\t".join((t["ref"], _cell(t, "boardStatus"), _title(t))) for t in found]
+        head = f"{len(found)} tasks match '{ref}'; type more characters of the id:"
+        raise ApiError("\n".join([head, *rows]))
+    return found[0]
+
+
+def _title(task: dict) -> str:
+    return _one_line(clean(redact_text(_cell(task, "title"))))
+
+
+def _not_offered(args) -> str | None:
+    """Why the web app does not offer this action for the task; the API alone would permit some."""
+    sub, task = args.sub, args.task
+    own = task.get("source") == "todo"
+    repeating = own and task.get("isScheduled") is True
+    if sub == "execute" and repeating:
+        return f"'{_title(task)}' is a repeating task: it runs on its schedule, not by `execute`"
+    if sub not in ("pause", "resume", "delete") or repeating:
+        return None
+    text = f"you can {sub} only your own repeating tasks; '{_title(task)}' is not one"
+    return text + ". To close it, use `coco tasks decline`" if sub == "delete" and own else text
 
 
 def history(access: AccessToken, chat_id: str, timeout: float = 60):
@@ -148,6 +234,9 @@ def _interactive() -> bool:
 
 
 def _confirm(args) -> int | None:
+    if getattr(args, "repeat", None) is not None:
+        cost = "estimated cost: one full agent turn each run"
+        err(f"repeats: {args.repeat} (time zone: {args.timezone}); {cost}")
     if getattr(args, "yes", False) and not _interactive():
         err(_YES)
         return None
@@ -167,7 +256,9 @@ def _confirm(args) -> int | None:
 def _prompt(args) -> str:
     cmd = args.cmd
     sub = args.sub
-    if cmd == "strategies" and sub == "pause":
+    if cmd == "tasks" and sub in _TASK_ACTIONS:
+        action, target = _task_text(args, 0).split(" ", 1)
+    elif cmd == "strategies" and sub == "pause":
         action, target = "pause strategy", args.id
     elif cmd == "strategies" and sub == "resume":
         action, target = "resume strategy", args.id
@@ -175,12 +266,15 @@ def _prompt(args) -> str:
         action, target = "run strategy", args.id
     elif cmd == "tasks" and sub == "create":
         action, target = "create task", f"'{args.title}'"
-    elif cmd == "tasks" and sub == "execute":
-        action, target = "run task", args.ref
     else:
         action, target = "delete chat", args.id
     text = f"{action} {target}? [y/N] "
     return "".join(" " if unicodedata.category(ch) == "Cc" else ch for ch in text)
+
+
+def _task_text(args, index: int) -> str:
+    owner = getattr(args, "owner", "").capitalize()
+    return _TASK_ACTIONS[args.sub][index].format(f"'{_title(args.task)}'", owner)
 
 
 def _mutate(access: AccessToken, args):
@@ -198,8 +292,12 @@ def _mutate(access: AccessToken, args):
         return access.request("POST", "/api/strategies/" + _quote(args.id) + "/run-now", {})
     if cmd == "tasks" and sub == "create":
         return access.request("POST", "/api/tasks", _task_body(args))
-    if cmd == "tasks" and sub == "execute":
-        return access.request("POST", "/api/tasks/by-ref/" + _quote(args.ref) + "/execute", {})
+    if cmd == "tasks":
+        method, action, body = _TASK_ACTIONS[sub][2]
+        body = {"owner": args.owner} if sub == "owner" else body
+        return access.request(
+            method, "/api/tasks/by-ref/" + _quote(args.task["ref"]) + action, body
+        )
     if cmd == "chats" and sub == "delete":
         return access.request("DELETE", "/api/conversations/" + _quote(args.id))
     raise ApiError("unknown command")
@@ -234,6 +332,13 @@ def _task_body(args) -> dict:
         body["urgency"] = urgency
     if due is not None:
         body["dueDate"] = due
+    if args.impact is not None:
+        body["impact"] = args.impact
+    if args.effort is not None:
+        body["effort"] = args.effort
+    if args.repeat is not None:
+        body["schedule"] = {"recurrence": args.repeat}
+        body["scheduleTimezone"] = args.timezone
     return body
 
 
@@ -257,6 +362,9 @@ def _wrote(args, payload) -> None:
         run_id = payload.get("runId") if isinstance(payload, dict) else None
         label = run_id if isinstance(run_id, str) and run_id != "" else "-"
         out(f"queued run {label}")
+        return
+    if cmd == "tasks":
+        out(_task_text(args, 1))
         return
     out(f"deleted chat {args.id}")
 
