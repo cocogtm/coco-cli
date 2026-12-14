@@ -8,7 +8,7 @@ import sys
 import threading
 import urllib.parse
 
-from coco import autonomy, cards, creds, files, herdr, resources
+from coco import autonomy, cards, creds, files, herdr, resources, reviews
 from coco.authapi import AccessToken, ApiError, ApiTimeout, AuthError, InvalidGrant
 from coco.config import Exit
 from coco.output import describe, err, notice, out
@@ -133,6 +133,11 @@ class Repl:
         self._mode_note = "not connected"  # where the mode comes from, or why it is unknown
         self._chosen: str | None = None  # the last /mode of this session: new chats start in it
         self.attachments: list[dict] = []
+        self._known_reviews: set[str] = set()  # counted at the start of a chat, or queued below
+        self._sent_reviews: list[reviews.Review] = []  # sent by the server, asked after the turn
+        self._closed_reviews: set[str] = set()  # answered: never asked or sent again
+        self._counted_reviews: list[reviews.Review] = []  # told at a moment when it breaks no text
+        self._at_prompt = False
         self._sent_files: list[dict] = []  # the files of the running turn
         self._left_chat = False  # this turn's chat was lost; the mode of a new chat is not shown yet
 
@@ -150,7 +155,12 @@ class Repl:
             line = await self._orphan_wait
             if line is not _RETRY:
                 self._not_sent(line)
-        return await self._on_thread(lambda: self.read_line(_PROMPT), idle=True)
+        self._say_reviews()
+        self._at_prompt = True
+        try:
+            return await self._on_thread(lambda: self.read_line(_PROMPT), idle=True)
+        finally:
+            self._at_prompt = False
 
     @staticmethod
     def _not_sent(line: object) -> None:
@@ -303,6 +313,7 @@ class Repl:
                 status = runner.run(self._startup_connect())
                 if status is not None:
                     return status
+                self._count_reviews(runner.get_loop())
                 try:
                     if self._client is None:  # the connect error is on the screen; do not wait again
                         self._print_mode()
@@ -337,10 +348,13 @@ class Repl:
                         cards.stop_run(self.access.request, self.conversation_id)
                         continue
                     name, _, rest = text.partition(" ")
-                    if text in ("/new", "/chats") or name in ("/open", "/mode"):
+                    if text in ("/new", "/chats", "/review") or name in ("/open", "/mode"):
                         try:
                             if text == "/new":
                                 runner.run(self._new_command())
+                                self._count_reviews(runner.get_loop())
+                            elif text == "/review":
+                                runner.run(self._review_command())
                             elif name == "/mode":
                                 runner.run(self._mode_command(rest.strip()))
                             else:
@@ -565,7 +579,7 @@ class Repl:
             except WsError as exc:
                 err(str(exc))
                 return _exit_for(exc)
-            return None
+            return await self._ask_sent_reviews()
         err("connection lost")
         self._resume = None
         await self._drop()
@@ -845,6 +859,8 @@ class Repl:
                 continue
             if not isinstance(kind, str):
                 continue
+            if kind in BOOTSTRAP_CARDS and self._queue_review(frame):
+                continue
             if kind in cards.DISPLAY or kind in cards.INFO or kind == "session":
                 notice(kind, describe(frame, self._card_url(frame)))
             else:
@@ -868,8 +884,107 @@ class Repl:
         kind = frame.get("type")
         if not (isinstance(kind, str) and kind in BOOTSTRAP_CARDS and not frame.get("conversationId")):
             return False
-        out(f"{kind}: review in the web app: {self._card_url(frame)}")
+        if not self._queue_review(frame):
+            out(f"{kind}: review in the web app: {self._card_url(frame)}")
         return True
+
+    def _count_reviews(self, loop: asyncio.AbstractEventLoop) -> None:
+        """Look for open reviews at the start of a chat. Nothing waits for it, and a failure is silent."""
+        if not self.interactive:
+            return
+
+        def found(waiting: list[reviews.Review]) -> None:
+            self._know_reviews(waiting)
+            self._counted_reviews = waiting
+            if self._at_prompt and self._editor is not None and self._editor.draws:
+                self._say_reviews()  # above the open prompt; else before the next one
+
+        def work() -> None:
+            try:
+                waiting, failed = reviews.waiting(self.access, _LOAD_TIMEOUT)
+                if not failed:
+                    loop.call_soon_threadsafe(found, waiting)
+            except Exception:  # noqa: BLE001, S110 - a dead login or a closed loop is reported elsewhere
+                pass
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _know_reviews(self, found: list[reviews.Review]) -> None:
+        """The user is told about these: a turn does not ask them again."""
+        ids = {r.id for r in found}
+        self._known_reviews |= ids
+        self._sent_reviews = [r for r in self._sent_reviews if r.id not in ids]
+
+    def _say_reviews(self) -> None:
+        counted, self._counted_reviews = self._counted_reviews, []
+        line = reviews.count_line([r for r in counted if r.id not in self._closed_reviews])
+        if line:
+            out(line)
+
+    def _queue_review(self, frame: dict) -> bool:
+        """Keep a review that the server sent for the end of the turn; False: it needs the web link."""
+        review = reviews.from_frame(frame) if self.interactive else None
+        if review is None:
+            return False
+        if review.id in self._known_reviews | self._closed_reviews:
+            return True
+        self._known_reviews.add(review.id)
+        self._sent_reviews.append(review)
+        return True
+
+    async def _ask_sent_reviews(self) -> int | None:
+        """The turn is over and its answer is on the screen: now ask what came with it."""
+        sent, self._sent_reviews = self._sent_reviews, []
+        try:
+            if sent:
+                await self._answer_reviews(sent)
+        except _Stop as stop:
+            return stop.code
+        return None
+
+    async def _review_command(self) -> None:
+        if not self.interactive:
+            out(f"reviews need an interactive terminal. open in web: {self._card_url({})}")
+            return
+        self._counted_reviews = []
+        try:
+            found, failed = await self._load(lambda: reviews.waiting(self.access, _LOAD_TIMEOUT))
+        except (ApiError, AuthError) as exc:
+            err(f"could not load the reviews: {exc}")
+            return
+        for line in failed:
+            err(line)
+        found = [r for r in found if r.id not in self._closed_reviews]
+        self._know_reviews(found)
+        if found:
+            await self._answer_reviews(found)
+        elif not failed:
+            out("No reviews wait for your answer.")
+
+    async def _answer_reviews(self, found: list[reviews.Review]) -> None:
+        """The questions run like a card, but over REST: no frame is sent and no turn is cancelled."""
+        state = self._turn_state = cards.Turn()
+        self._cancelling = False
+        closed = self._closed_reviews
+        gone: list[bool] = []
+        ask = lambda prompt: self._ask(state, prompt, gone)
+        try:
+            try:
+                await self._on_thread(
+                    lambda: reviews.answer_all(found, ask, self.access.request, closed, gone), idle=True
+                )
+            finally:
+                gone.append(True)  # first: a save that ends later prints nothing over the next prompt
+        except InvalidGrant:
+            raise _Stop(await self._revoked(_EXPIRED)) from None
+        except (cards.Abort, asyncio.CancelledError):  # q, Ctrl-D, a command, or Ctrl-C
+            out("Reviews stopped. /review shows the open ones.")
+        else:
+            left = sum(r.id not in closed for r in found)
+            if left:
+                out(f"{left} still open (/review)")
+        finally:
+            self._report("idle")
 
     def _ask(self, state: cards.Turn, prompt: str, gone: list | None = None) -> str:
         # ponytail: without the line editor, a reader thread already blocked in input() after Ctrl-C

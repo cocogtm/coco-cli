@@ -101,6 +101,11 @@ class LineEditor:
         self._normal = termios.tcgetattr(self._fd)
         self._keys = self._bindings()
 
+    @property
+    def draws(self) -> bool:
+        """True when text printed while a prompt is open goes above the prompt."""
+        return self._draws
+
     def start(self) -> None:
         if not self._draws:
             return
