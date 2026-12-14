@@ -28,6 +28,7 @@ class InvalidGrant(AuthError):
 
 class ApiError(Exception):
     status: int | None = None  # the HTTP status of a failed resource request
+    code: str | None = None  # the machine code in the answer; the text need not contain it
 
 
 class ApiTimeout(ApiError):
@@ -42,6 +43,17 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 _OPENER = urllib.request.build_opener(_NoRedirect)
 
 _MASK_WINDOW = 2000
+_MAX_LINES = 5  # errors shown of one 422
+_SENTENCES = {
+    403: "you are not allowed to do this",
+    404: "this does not exist, or you have no access to it",
+    409: "this is not possible in the current state",
+    422: "the server refused a value, but its reason is not readable",
+}
+_PLAN = "your plan does not include this"
+_LOGIN_REFUSED = "the login service refused the request"
+_FIELD = re.compile(r"[A-Za-z_][\w-]{0,63}")
+_SHOULD = re.compile(r"^[A-Z]\w*(?: \w+)? should ")
 _CODE = re.compile(r"[a-z][a-z0-9_]{0,63}")
 _ACCESS_TOKEN = re.compile(r"[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*")
 
@@ -66,8 +78,31 @@ def _has_text(message: str | None) -> bool:
     )
 
 
-def _error_detail(err: urllib.error.HTTPError) -> tuple[str | None, str | None]:
-    """One body read. `detail` is a code string, a message string, or {code, message}."""
+def _validation_lines(items: list) -> list[str]:
+    """`field: reason` for each error of a FastAPI 422. The rejected `input` is never shown."""
+    lines: dict[str, None] = {}  # ordered, without repeats
+    for item in items:
+        item = {"msg": item} if isinstance(item, str) else item
+        if not isinstance(item, dict) or not ("msg" in item or "loc" in item):
+            continue
+        loc = item.get("loc") if isinstance(item.get("loc"), list) else []
+        names = [x for x in loc[1:] if isinstance(x, str) and _FIELD.fullmatch(x)]  # loc[0]: body, query
+        field = _visible_message(".".join(names[:4]))
+        reason = _visible_message(item.get("msg")).strip()
+        reason = _SHOULD.sub("must ", reason.removeprefix("Value error, "))
+        reason = re.sub(r"'([\w -]+)'", r"\1", reason)
+        reason = "is required" if reason == "Field required" else reason
+        if field:
+            lines[f"{field}: {reason or 'is not valid'}"] = None
+        else:
+            lines[reason or "a value is not valid"] = None
+    shown = list(lines)
+    more = len(shown) - _MAX_LINES
+    return shown if more <= 0 else [*shown[:_MAX_LINES], f"and {more} more"]
+
+
+def _error_detail(err: urllib.error.HTTPError) -> tuple[str | None, str | list[str] | None]:
+    """One body read. `detail` is a code, a message, {code, message}, or the list of a 422."""
     try:
         raw = err.read()
     except TimeoutError:
@@ -83,7 +118,7 @@ def _error_detail(err: urllib.error.HTTPError) -> tuple[str | None, str | None]:
     if not isinstance(body, dict):
         return None, None
     code: str | None = None
-    message: str | None = None
+    message: str | list[str] | None = None
     detail = body.get("detail")
     if isinstance(detail, str):
         if _CODE.fullmatch(detail):
@@ -97,6 +132,8 @@ def _error_detail(err: urllib.error.HTTPError) -> tuple[str | None, str | None]:
             code = raw_code
         if isinstance(raw_message, str):
             message = raw_message
+    elif isinstance(detail, list) and err.code == 422:
+        message = _validation_lines(detail)
     if code is None:
         for key in ("code", "error"):
             value = body.get(key)
@@ -106,7 +143,22 @@ def _error_detail(err: urllib.error.HTTPError) -> tuple[str | None, str | None]:
     return code, message
 
 
-def _http_error_text(status: int, code: str | None, message: str | None) -> str:
+def _sentence(status: int, code: str | None, message: str | list[str] | None) -> str:
+    """The server's text when it is made for people, else a sentence of the CLI."""
+    if isinstance(message, list) and message:
+        return "\n".join(message)
+    text = _visible_message(message).strip()
+    bare = text.casefold() == http.client.responses.get(status, "").casefold()  # "Not Found"
+    if len(text.split()) > 1 and text[0] not in "<{[" and not bare:
+        return text
+    if code == "entitlement_denied":
+        return _PLAN
+    return _SENTENCES[status] + (f" ({code})" if code else "")
+
+
+def _http_error_text(status: int, code: str | None, message: str | list[str] | None) -> str:
+    if status in _SENTENCES:
+        return _sentence(status, code, message)
     public = _visible_message(message)
     if code and public:
         return f"HTTP {status} {code}: {public}"
@@ -162,8 +214,10 @@ def _post_json(
         auth_403 = err.code == 403 and (code == "invalid_grant" or not usable)
         if err.code == 401 or auth_403:
             raise AuthError(err.code) from None
-        failed = ApiError(_http_error_text(err.code, code, message))
+        login = not resource and err.code in _SENTENCES
+        failed = ApiError(_LOGIN_REFUSED if login else _http_error_text(err.code, code, message))
         failed.status = err.code if resource else None  # a failed token refresh has none
+        failed.code = code
         raise failed from None
     except TimeoutError:
         raise ApiTimeout("request timed out") from None

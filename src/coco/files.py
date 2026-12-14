@@ -45,7 +45,7 @@ def read_csv(path: str) -> tuple[bytes, str]:
 
 def _api(call, *args) -> dict:
     try:
-        return call(*args)
+        return call(*args, resource=True)
     except authapi.AuthError:
         raise AttachError("authentication failed; run `coco login`") from None
     except authapi.ApiError as exc:
