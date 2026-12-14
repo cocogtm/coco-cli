@@ -19,7 +19,7 @@ FRAMES = [
     ({"type": "tool_result", "toolName": "web_search", "result": "found it\nsecond line"}, "ok web_search: found it"),
     ({"type": "assistant_status", "content": "Rate limited", "resetsAt": "12:00"}, "Rate limited (resets 12:00)"),
     ({"type": "credit_estimate", "estimatedCredits": 5, "description": "Enrich 5 rows"}, "~5 credits: Enrich 5 rows"),
-    ({"type": "balance_update", "balance": 42}, "Balance: 42 credits"),
+    ({"type": "balance_update", "balance": 999999966}, "Available credits: 999,999,966"),
     (
         {"type": "artifact_ready", "file": {"fileId": "f", "displayName": "leads.csv", "kind": "artifact", "sizeBytes": 2048}},
         f"File ready: leads.csv (artifact, 2.0 KB) - open in web: {URL}",
@@ -28,7 +28,7 @@ FRAMES = [
         {"type": "onboarding_progress", "phase": 1, "questionsAnswered": 2, "totalQuestions": 5, "percentComplete": 40},
         "Onboarding step 1: 2/5 (40%)",
     ),
-    ({"type": "onboarding_complete", "tier": "pro", "creditBalance": 100}, "Onboarding complete: pro, 100 credits"),
+    ({"type": "onboarding_complete", "tier": "pro", "creditBalance": 1500}, "Onboarding complete: pro, 1,500 credits"),
     ({"type": "crm_write_decision", "taskId": "t1", "state": "denied"}, "CRM write denied"),
     ({"type": "activity_event", "eventType": "x", "title": "Synced", "description": "10 rows"}, "Synced: 10 rows"),
     ({"type": "activity_event", "eventType": "x", "title": "Synced", "description": None}, "Synced"),
@@ -60,7 +60,7 @@ def test_malformed_frame_gives_none_so_caller_falls_back(frame) -> None:
 
 def test_numeric_fields_follow_the_contract() -> None:
     assert describe({"type": "onboarding_progress", "phase": 1.0, "questionsAnswered": True, "totalQuestions": 10, "percentComplete": "40"}) == "Onboarding step 1.0"
-    assert describe({"type": "balance_update", "balance": 1.5}) == "Balance: 1.5 credits"
+    assert describe({"type": "balance_update", "balance": 1.5}) == "Available credits: 1.5"
     assert describe({"type": "onboarding_complete", "tier": "pro", "creditBalance": True}) == "Onboarding complete: pro"
     frame = {"type": "artifact_ready", "file": {"displayName": "a", "sizeBytes": 2048.0}}
     assert describe(frame) == "File ready: a (2.0 KB)"

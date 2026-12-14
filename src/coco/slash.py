@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import difflib
+import textwrap
 
 COMMANDS = {  # name: (what can follow it, text)
     "/help": ("", "Show this list."),
@@ -10,7 +11,8 @@ COMMANDS = {  # name: (what can follow it, text)
     "/chats": ("", "List the 10 most recent chats and open one."),
     "/open": ("[<id>]", "Open a chat by its id. Without an id: the same as /chats."),
     "/mode": ("[safe|ask|autonomous]", "Show or change what Coco may do without a question."),
-    "/model": ("[<name or id>]", "List the models, or choose one for your next messages."),
+    "/model": ("[<name or id>|default]",
+               "List the models, or choose one for your next messages (default: no choice)."),
     "/attach": ("[<file.csv>|--library|--clear]",
                 "Add a CSV file to your next message (--library: one that is in Coco), or --clear them."),
     "/download": ("[<number or name>]",
@@ -38,6 +40,8 @@ A line that starts with / is a command and is never sent to Coco, also when it h
 Two exceptions are sent: the words for Coco above, and a first word with a second / in it, such as
 /Users/me/file.csv or /api/v1. To send other text that starts with /, put a word before it."""
 
+_MIN_TEXT = 30  # columns that a text needs beside the names
+
 
 def parse(text: str) -> tuple[str, str]:
     """(command, what follows it), or ("", text) for a message to Coco. The rule is `_RULE`."""
@@ -60,14 +64,31 @@ def refusal(name: str, rest: str) -> str | None:
     return None
 
 
-def help_text() -> str:
+def help_text(columns: int = 0) -> str:
+    """The text for `/help`; lines break between words for a terminal with this many columns (0: no terminal)."""
+    columns = columns or 1000
     commands = {f"{name} {takes}".strip(): text for name, (takes, text) in COMMANDS.items()}
     width = max(map(len, (*commands, *COCO_WORDS, *_KEYS)))
+    beside = columns - width - 4  # the space for the texts; a narrow terminal has them below the names
     lines = []
+
+    def wrap(text: str, indent: str, hang: str) -> list[str]:
+        return textwrap.wrap(
+            text, columns, initial_indent=indent, subsequent_indent=hang,
+            break_long_words=False, break_on_hyphens=False,
+        )
+
     for title, rows in (
         ("Chat commands (they run here and are not sent to Coco):", commands),
         ("Words for Coco (sent as a message, which uses credits):", COCO_WORDS),
         ("Keys on a terminal:", _KEYS),
     ):
-        lines += [title, *(f"  {left:<{width}}  {text}" for left, text in rows.items()), ""]
-    return "\n".join(lines) + "\n" + _RULE
+        lines += wrap(title, "", "")
+        for left, text in rows.items():
+            if beside < _MIN_TEXT:
+                lines += wrap(left, "  ", "    ") + wrap(text, "      ", "      ")
+            else:
+                lines += wrap(text, f"  {left:<{width}}  ", " " * (width + 4))
+        lines.append("")
+    fits = max(map(len, _RULE.splitlines())) <= columns
+    return "\n".join([*lines, _RULE if fits else "\n".join(wrap(_RULE, "", ""))])

@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
-from coco import autonomy, resources
+from coco import autonomy, output, resources
 from coco.authapi import AccessToken, ApiError
 from coco.config import Exit
 from coco.output import _num, out
@@ -44,7 +44,7 @@ def warning(app: str, balance: float) -> str:
 
 
 def show(app: str, balance: float) -> None:
-    out(f"Available credits: {balance:,}")
+    out(output.balance(balance))
     out(warning(app, balance) if level(balance) else billing(app))
 
 

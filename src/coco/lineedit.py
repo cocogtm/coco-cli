@@ -18,6 +18,7 @@ from contextlib import suppress
 
 from prompt_toolkit import PromptSession
 from prompt_toolkit.application import create_app_session
+from prompt_toolkit.data_structures import Point
 from prompt_toolkit.enums import DEFAULT_BUFFER
 from prompt_toolkit.filters import has_focus
 from prompt_toolkit.history import DummyHistory, InMemoryHistory
@@ -28,6 +29,7 @@ from prompt_toolkit.keys import Keys
 from prompt_toolkit.layout.processors import TabsProcessor
 from prompt_toolkit.output.vt100 import Vt100_Output
 from prompt_toolkit.patch_stdout import patch_stdout
+from prompt_toolkit.renderer import Renderer
 from prompt_toolkit.utils import is_dumb_terminal
 
 from coco.output import clean
@@ -82,6 +84,48 @@ class _Input(Vt100Input):
     def flush_keys(self):  # called when no input came for half a second
         self._silent = True
         return super().flush_keys()
+
+
+def _wraps_again() -> bool:
+    """Whether the terminal wraps the old rows again in a narrower window. Most do; xterm and screen cut them."""
+    return "TMUX" in os.environ or not {"XTERM_VERSION", "STY"} & os.environ.keys()
+
+
+class _Renderer(Renderer):
+    """Finds the first row of the prompt again after the window became narrower.
+
+    The terminal wraps each row that was drawn for the wider window, so the cursor is then more rows below
+    the start of the prompt than the last drawing says. Without this, the rows above stay as old copies.
+    """
+
+    def render(self, *args, **kwargs) -> None:
+        self._follow_the_terminal()
+        super().render(*args, **kwargs)
+
+    def erase(self, *args, **kwargs) -> None:
+        self._follow_the_terminal()
+        super().erase(*args, **kwargs)
+
+    def _follow_the_terminal(self) -> None:
+        screen, old, width = self._last_screen, self._last_size, self.output.get_size().columns
+        if screen is None or old is None or width >= old.columns or not _wraps_again():
+            return
+        cursor, rows = self._cursor_pos, 0
+        for y in range(cursor.y + 1):
+            column = 0
+            row = screen.data_buffer[y]
+            drawn = [x for x, cell in row.items() if cell.char != " " or self._style_string_has_style[cell.style]]
+            end = cursor.x if y == cursor.y else max(drawn, default=-1) + 1
+            x = 0
+            while x < end:
+                cells = row[x].width or 1
+                if column + cells > width:  # a wide character does not fit in the last cell
+                    rows, column = rows + 1, 0
+                column += cells
+                x += cells
+            rows += y < cursor.y
+        self._cursor_pos = Point(x=min(column, width - 1), y=rows)
+        self._last_screen = None  # draw everything again
 
 
 class LineEditor:
@@ -185,6 +229,7 @@ class LineEditor:
             input=source,
             output=screen,
         )
+        session.app.renderer = _Renderer(session.app.renderer.style, screen)
         self._app = session.app
         _tell_terminal(b"\r\x1b[K")  # keys typed before the prompt left their echo on this line
         try:

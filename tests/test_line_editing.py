@@ -6,6 +6,8 @@ import fcntl
 import json
 import os
 import pty
+import re
+import shutil
 import signal
 import struct
 import subprocess
@@ -36,6 +38,9 @@ class _Terminal(_Session):
         for key in keys:
             os.write(self.fd, key if isinstance(key, bytes) else key.encode())
             time.sleep(0.02)  # a person: every key is its own read
+
+    def resize(self, columns: int) -> None:
+        fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 40, columns, 0, 0))
 
     def marks_pastes(self) -> bool:
         on, off = (self.output.rfind(b"\x1b[?2004" + end) for end in (b"h", b"l"))
@@ -262,6 +267,73 @@ def test_a_line_longer_than_the_terminal_can_be_edited(terminal, fake_ws) -> Non
     terminal.settle()
     terminal.send(_HOME, "A", _END, "Z", *[_LEFT] * 41, "M")
     assert _chats(fake_ws) == ["A" + text[:50] + "M" + text[50:] + "Z"]
+
+
+@pytest.mark.parametrize(
+    "env,rows",
+    [
+        ({}, b"2"),  # the first row, 120 cells, is now two rows
+        ({"XTERM_VERSION": "XTerm(390)"}, b""),  # xterm cuts the row: one row up, or a line of the chat is lost
+    ],
+    ids=["wraps-again", "cuts"],
+)
+def test_a_narrower_window_removes_the_old_line(
+    fake_ws, fake_api, one_origin, cfg_home, monkeypatch, env, rows  # noqa: F811
+) -> None:
+    for name in ("TMUX", "STY", "XTERM_VERSION"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    save(one_origin, {"refreshToken": "coco_cli_RT"})
+    terminal = _Terminal(one_origin)
+    try:
+        terminal.wait_for(b"> ")
+        terminal.resize(120)
+        terminal.settle(0.7)
+        text = "word " * 30
+        os.write(terminal.fd, text.encode())
+        terminal.settle()
+        start = len(terminal.output)
+        terminal.resize(60)
+        terminal.settle(1)
+        ups = re.findall(rb"\x1b\[(\d*)A", terminal.output[start:])
+        assert ups[0] == rows
+        terminal.send("end")
+        assert _chats(fake_ws) == [text + "end"]
+        terminal.type(_CTRL_D)
+        assert terminal.finish() == Exit.OK
+    finally:
+        os.close(terminal.fd)
+
+
+@pytest.mark.skipif(shutil.which("tmux") is None, reason="needs tmux")
+def test_one_copy_of_the_line_after_each_resize(fake_ws, fake_api, one_origin, cfg_home) -> None:  # noqa: F811
+    """A real terminal that wraps the old rows again."""
+    save(one_origin, {"refreshToken": "coco_cli_RT"})
+    env = {**{k: v for k, v in os.environ.items() if k != "TMUX"}, "COCO_APP_URL": one_origin, "LC_ALL": "C.UTF-8"}
+
+    def tmux(*argv: str) -> str:
+        command = ["tmux", "-L", f"coco-test-{os.getpid()}", "-f", "/dev/null", *argv]
+        return subprocess.run(command, env=env, capture_output=True, text=True, timeout=10, check=True).stdout
+
+    tmux("new-session", "-d", "-x", "120", "-y", "40", sys.executable, "-m", "coco")
+    try:
+        _until(lambda: "\n>" in tmux("capture-pane", "-p"))
+        tmux("send-keys", "/help", "Enter")  # rows above the prompt, so none of its own rows scrolls away
+        _until(lambda: "before it.\n>" in tmux("capture-pane", "-p"))
+        before = tmux("capture-pane", "-p", "-S", "-").rstrip(">\n").split()
+        text = "START " + "wörd 漢字 " * 24 + "END"  # more than two rows, with wide characters
+        tmux("send-keys", "-l", text)
+        _until(lambda: "END" in tmux("capture-pane", "-p"))
+        time.sleep(0.7)
+        for columns in (60, 47, 100, 33):
+            tmux("resize-window", "-x", str(columns))
+            time.sleep(1.2)  # the editor looks at the size each half second
+            shown = tmux("capture-pane", "-p", "-J", "-S", "-")
+            assert shown.count("START") == shown.count("END") == 1, (columns, shown)
+            assert shown.split()[: len(before)] == before, (columns, shown)  # nothing above is lost
+    finally:
+        tmux("kill-server")
 
 
 def test_the_history_has_messages_and_commands_and_is_not_on_disk(

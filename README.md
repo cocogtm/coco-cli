@@ -16,7 +16,7 @@ Upgrade: `uv tool upgrade joinco` / `pipx upgrade joinco`. Uninstall: `uv tool u
 ## Commands
 
 - `coco login [--no-browser]` / `coco logout` / `coco whoami [--json]` - browser PKCE login, revoke, identity (name, email, company)
-- `coco` - streaming chat REPL (`/help`, `/new`, `/chats`, `/open [<id>]`, `/mode [safe|ask|autonomous]`, `/model [<name or id>]`, `/attach [path|--library|--clear]`, `/download [number|name]`, `/review`, `/credits`, `/retry`, `/stop-run`, `/quit`; Ctrl-C cancels a turn; global `--conversation <id>`, `--model <name>`, `--strategy <id>`). Approvals, choices, text questions and strategy cards, company-profile reviews and run approvals are answered in the terminal on a TTY.
+- `coco` - streaming chat REPL (`/help`, `/new`, `/chats`, `/open [<id>]`, `/mode [safe|ask|autonomous]`, `/model [<name or id>|default]`, `/attach [path|--library|--clear]`, `/download [number|name]`, `/review`, `/credits`, `/retry`, `/stop-run`, `/quit`; Ctrl-C cancels a turn; global `--conversation <id>`, `--model <name>`, `--strategy <id>`). Approvals, choices, text questions and strategy cards, company-profile reviews and run approvals are answered in the terminal on a TTY.
   - `/help` prints the chat commands, the keys and the words for Coco. It sends nothing and costs nothing.
   - A line that starts with `/` is a command and is never sent to Coco. For a typing error such as `/moed ask`, the CLI names the nearest command, or `/help`. A command that takes no text, such as `/new`, does not run when text follows it. Two exceptions are sent as a message: `/strategy`, `/research` and `/clear`, as in the web app, and a first word with a second `/` in it, such as `/Users/me/file.csv please read` or `/api/v1 gives 500`. To send other text that starts with `/`, put a word before it. Piped input follows the same rule.
   - On a terminal, the first line shows your company (as in `coco whoami`), the mode, and `type /help`. With `--conversation` it has no company.
@@ -56,7 +56,7 @@ Upgrade: `uv tool upgrade joinco` / `pipx upgrade joinco`. Uninstall: `uv tool u
     | `autonomous` | CRM updates, lists, notes and drafts run without asking; sending or launching outreach still asks. |
 
     `/mode <value>` saves the mode for the open chat at once. A new chat gets it with its first message, and `/new` keeps it. `/open` uses the mode of the opened chat. In Safe and Ask, each message also saves the shown mode for its chat, so a change of the account default does not make that chat less strict. If the server does not answer, the CLI shows `mode: unknown` and the reason; the chat still works in the mode that the server has. Without a terminal, the mode goes to stderr.
-  - `/model` lists the models with the names, groups and order of the web app, and marks the active one with `*`. A locked model shows the reason of the server. `/model <name or id>` sets a model for your next messages, in any letter case; `coco --model <name or id>` does this at the start.
+  - `/model` lists the models with the names, groups and order of the web app, and marks the active one with `*`. A locked model shows the reason of the server. `/model <name or id>` sets a model for your next messages, in any letter case; `coco --model <name or id>` does this at the start. `/model default` removes your choice: Coco then uses the model saved with the chat, or your default.
     - Without a choice the CLI sends no model, as the web app: Coco uses the model saved with the chat, or your default. `/new` keeps your choice. `/open` drops it, and the opened chat uses its own saved model.
     - An unknown or locked model changes nothing. If the server refuses the model of a message, the CLI says that the message was not sent, goes back to the model before it, and does not send the message again by itself.
     - Without a terminal, a wrong `--model` or a refused model ends the run with code 1, so that no message goes to another model.
@@ -69,7 +69,7 @@ Upgrade: `uv tool upgrade joinco` / `pipx upgrade joinco`. Uninstall: `uv tool u
     | `\` then Enter, or Alt+Enter | Start a new line in the message. |
     | Left, Right, Home, End, Backspace, Delete | Move and correct. |
     | Up, Down | Move between the lines of a message, then through the messages and commands of this session. |
-    | Ctrl-C | End the session at `> ` and at the chat list; cancel the turn while Coco works or asks; stop `/review`, `/download` and `/attach --library`. |
+    | Ctrl-C | End the session at `> ` and at the chat list; cancel the turn while Coco works or asks (your next message stays in the same chat; if the server did not give the id of a new chat yet, the CLI says that a new chat starts); stop `/review`, `/download` and `/attach --library`. |
     | Ctrl-D on an empty line | End the session at `> `; close the chat list; cancel the turn at a question; stop `/review`, `/download` and `/attach --library`. |
 
     A pasted text with several lines is one message, and only Enter sends it. Text that you type or paste before a question appears never answers it. The history is not saved to disk, and answers to questions are not in it. With piped input, with `TERM=dumb` or when the output goes to a file, there is no editor: each line is one message.
@@ -99,7 +99,7 @@ Upgrade: `uv tool upgrade joinco` / `pipx upgrade joinco`. Uninstall: `uv tool u
 - `coco tasks list [--board-status <s>]... [--source <s>]... [--owner <o>] [--urgency <u>] [--query <text>] [--scheduled] | show <ref> | create <title> [--description <text>] [--urgency <u>] [--due <date>] [--impact <0-100>] [--effort S|M|L|XL] [--repeat <when>] [--timezone <zone>] | execute <ref> | done <ref> | decline <ref> | owner <ref> coco|user | pause <ref> | resume <ref> | delete <ref>`
   - `<ref>` is the ref that `list` shows, or the first characters of its id (at least 4). When several tasks match, the CLI lists them and changes nothing.
   - `--repeat` takes `daily`, `weekdays`, `weekly on Tue` or `monthly on 15`, each with an optional `at 14:30` (default 09:00). The time zone is UTC, as in the web app, unless you give `--timezone Europe/Berlin`.
-  - `pause`, `resume` and `delete` are for your own repeating tasks, as in the web app. `delete` also removes the schedule and the run history and cannot be undone. `execute`, `done` and `decline` are for tasks that do not repeat.
+  - `pause`, `resume` and `delete` are for your own repeating tasks, as in the web app. `delete` also removes the schedule and the run history and cannot be undone. `execute`, `done` and `decline` are for tasks that do not repeat. The CLI refuses `done`, `decline` and `pause` before the question when the status of the task does not permit them.
 - `coco pending list | show <id> | approve <id> | reject <id>` - what waits for your decision outside a chat ("Waiting on you" in the web app)
   - `list` shows the id, the kind, the age, the end time and the title. `<id>` can be its first characters (at least 4). When several items match, the CLI lists them and changes nothing.
 
