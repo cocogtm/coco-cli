@@ -26,6 +26,9 @@ def redact_text(text: str) -> str:
 
 _CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
 _KEY = re.compile(r"(?i)(?:api[_-]?key|authorization|bearer|cookie|password|secret|session|token|verifier)")
+_COUNTABLE = re.compile(r"(?i)session|token")  # also part of harmless names: sessionCostCredits, input_tokens
+_WORDS = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+")
+_CREDENTIAL_END = ("token", "session", "sessionid", "id", "key", "code", "pin", "otp", "value", "hash", "nonce")
 _KEY_EXACT = re.compile(r"(?i)^(?:auth(?:orization)?[_-]?)?code$")  # bare code only: a substring hit eats statusCode
 _VALUE = re.compile(
     r"(?i)\b(api[_-]?key|access[_-]?token|refresh[_-]?token|password|secret|session[_-]?token"
@@ -52,11 +55,27 @@ def clean(text: str) -> str:
     return _CONTROL.sub("", text)
 
 
+def _harmless(key: str, value) -> bool:
+    """A flag, count or price under a "session"/"token" key; a number that may be a credential is not."""
+    if not isinstance(value, (bool, int, float)) or _KEY.search(_COUNTABLE.sub(" ", key)):
+        return False
+    if isinstance(value, bool):
+        return True
+    words = [word.lower() for word in _WORDS.findall(key)]
+    if "per" in words:  # credits_per_token
+        return True
+    return not (words[-1] in _CREDENTIAL_END or words[-1].endswith(("token", "session")))
+
+
+def _secret(key: str, value) -> bool:
+    return bool(_KEY_EXACT.match(key) or (_KEY.search(key) and not _harmless(key, value)))
+
+
 def redact_approval(value):
     """Mirror the web approval card: sensitive keys and key=value text become [redacted]."""
     if isinstance(value, dict):
         return {
-            key: "[redacted]" if _KEY.search(str(key)) or _KEY_EXACT.match(str(key)) else redact_approval(item)
+            key: "[redacted]" if _secret(str(key), item) else redact_approval(item)
             for key, item in value.items()
         }
     if isinstance(value, list):
