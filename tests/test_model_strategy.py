@@ -90,6 +90,8 @@ class _Coco:
         self.monkeypatch.setattr("sys.stdin", stdin)
         self.monkeypatch.setattr("coco.repl._line_editor", lambda: None)
         self.monkeypatch.setattr("builtins.input", read_line)
+        # main() ends the process when a prompt thread still lives; here that process is pytest
+        self.monkeypatch.setattr("os._exit", lambda _code: None)
         return main(["--app", self.app, *options])
 
     def sent(self, *keys: str) -> list[tuple]:
