@@ -22,7 +22,8 @@ from coco.config import Exit
 from coco.creds import save
 
 _COMMANDS = (
-    "/help", "/new", "/chats", "/open", "/mode", "/attach", "/download", "/review", "/stop-run", "/quit",
+    "/help", "/new", "/chats", "/open", "/mode", "/attach", "/download", "/review", "/credits", "/retry",
+    "/stop-run", "/quit",
 )
 _COCO_WORDS = ("/strategy", "/research", "/clear")  # SLASH_COMMANDS in ChatInput.tsx
 _START = "mode: autonomous (account default) | type /help"
@@ -140,7 +141,8 @@ def test_the_start_line_needs_no_request_of_its_own(chat, backend, fake_api) -> 
     _settings(fake_api, companyName="Acme Inc")
     before: list[list[str]] = []
     chat(lambda: before.append([r["path"] for r in fake_api.requests]))
-    own = [p for p in before[0] if "/pending" not in p]  # the review count runs beside the prompt
+    beside = ("/pending", "/api/credits/")  # the review count and the balance run beside the prompt
+    own = [p for p in before[0] if not any(part in p for part in beside)]
     assert own == ["/api/auth/cli/refresh", "/api/settings/u-1"]
 
 
@@ -221,6 +223,7 @@ def test_help_explains_each_command(capsys) -> None:
     text = capsys.readouterr().out
     for word in (
         "login", "logout", "whoami", "open", "strategies", "tasks", "pending", "chats", "files",
+        "credits",
     ):
         assert re.search(rf"^ +{word} +[A-Z]", text, re.MULTILINE), word
     assert "/help" in text
