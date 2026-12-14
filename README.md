@@ -17,6 +17,7 @@ Upgrade: `uv tool upgrade joinco` / `pipx upgrade joinco`. Uninstall: `uv tool u
 
 - `coco login [--no-browser]` / `coco logout` / `coco whoami` - browser PKCE login, revoke, identity (name, email, company)
 - `coco` - streaming chat REPL (`/new`, `/chats`, `/open [<id>]`, `/mode ask|autonomous`, `/attach [path]`, `/stop-run`, `/quit`; Ctrl-C cancels a turn; global `--conversation <id>`). Approvals, choices, text questions and strategy cards, company-profile reviews and run approvals are answered in the terminal on a TTY.
+  - When an approval card cuts a long value, it says how many characters are hidden. Answer `v` to see the full text before you decide.
   - `/open <id>` and `--conversation <id>` print the last 10 messages of the chat and its `web:` link; `coco chats show <id>` prints all of them. If the history cannot be loaded (or Ctrl-C stops the load), the chat still opens.
   - `/chats`, or `/open` without an id, lists the 10 most recent chats; type a number to open one, or press Enter to cancel. Without a terminal it only prints the list.
   - An unknown id gives `no such chat` and the current chat stays open. `coco --conversation <unknown id>` starts a new chat on a terminal and exits with code 1 without one.

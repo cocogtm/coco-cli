@@ -8,6 +8,7 @@ Nothing here answers for the user: no default, no approve-all, no mode-dependent
 from __future__ import annotations
 
 import json
+import math
 import urllib.parse
 from dataclasses import dataclass, field
 
@@ -67,6 +68,11 @@ WRITE_CARDS = frozenset(
 )
 _FULL_PREVIEW = ("full_arguments_preview", "fullArgumentsPreview")
 _MAX_VALUE = 700
+_INTERNAL = frozenset({"type", "conversationId", "tenantId"})  # type has its own line
+_BROWSER_CREDITS = 25  # the web default: browserSessionCostCredits in approvalPreflight.ts
+_PROVIDER = ("provider_display_name", "providerDisplayName", "display_name", "displayName",
+             "provider_name", "providerName", "provider")
+_ARGUMENTS = ("arguments_preview", "argumentsPreview", "arguments", "args")
 INTERACTIVE_ONLY = frozenset({"scrape_confirm", "run_approval_needed"})  # no TTY: link, no answer
 _REPL_COMMANDS = frozenset({"/new", "/open", "/mode", "/attach", "/stop-run"})
 _PROFILE_TEXT = ("company", "oneLiner", "stage", "hq", "size", "icpGuess")
@@ -75,6 +81,10 @@ _PROFILE_TEXT = ("company", "oneLiner", "stage", "hq", "size", "icpGuess")
 def out(text: str, end: str = "\n") -> None:
     """Every card field comes from the server: redact like the web approval card."""
     _out(redact_approval(text), end)
+
+
+class _Plain(str):
+    """A finished `name: number` line: the text rules would hide `inputTokens: 5`."""
 
 
 class Abort(Exception):
@@ -150,7 +160,78 @@ def _classify(frame: dict) -> str:
     return "unknown"
 
 
-def _approval_lines(frame: dict) -> list[str]:
+def _finite(value: object) -> bool:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    return isinstance(value, int) or math.isfinite(value)
+
+
+def _estimate(credits: float) -> str:
+    return f"~{math.ceil(credits)} credits (final may vary)"
+
+
+def _first(payload: dict, keys: tuple[str, ...]) -> object:
+    return next((payload[k] for k in keys if payload.get(k)), None)
+
+
+def _paid_lookup(payload: dict) -> str:
+    """Like the web card: what a paid lookup uses. There is no verified price to show."""
+    text = f"uses {_s(_first(payload, _PROVIDER)) or 'provider'} credits"
+    count = payload.get("itemCount")
+    if _finite(count) and count > 0:
+        text += f", records: {count}"
+    arguments = _first(payload, _ARGUMENTS)
+    points = arguments.get("dataPoints") if isinstance(arguments, dict) else None
+    names = []
+    for point in points if isinstance(points, list) else []:
+        parts = [point] if isinstance(point, str) else []
+        if isinstance(point, dict):
+            parts = [_s(point.get("type")), _s(point.get("dataPointName"))]
+        names.append(" ".join(p for p in parts if p) or "unnamed")
+    return f"{text}, data points: {', '.join(names)}" if names else text
+
+
+def _price(payload: dict) -> tuple[list[tuple[str, object]], dict]:
+    """(price fields in plain words, the other fields): every cost the web card shows, first on the card."""
+    kind, rest = payload.get("type"), dict(payload)
+    if kind == "browser_session":
+        cost = rest.pop("sessionCostCredits", None)
+        cost = cost if _finite(cost) else _BROWSER_CREDITS
+        cost = int(cost) if cost == int(cost) else cost
+        site = _s(rest.pop("host", None)).strip() or "this site"
+        return [("site", site), ("price", f"{cost} credits, charged once per site in this chat")], rest
+    if kind == "paid_tool":
+        fields: list[tuple[str, object]] = [("estimated cost", "Cost depends on the configured provider.")]
+        if _s(payload.get("estimated_cost")).strip():
+            fields = [("estimated cost", rest.pop("estimated_cost").strip())]
+        if _s(payload.get("cost_note")).strip():
+            fields.append(("cost note", rest.pop("cost_note").strip()))
+        return fields, rest
+    if kind == "mcp_write" and payload.get("spendsCredits") is True:
+        return [("price", _paid_lookup(payload))], rest
+    envelope = payload.get("envelope")
+    if kind == "strategy_step" and isinstance(envelope, dict) and envelope.get("budget"):
+        rest["envelope"] = {k: v for k, v in envelope.items() if k != "budget"}
+        return [("budget", envelope["budget"])], rest
+    return [], rest
+
+
+def _field(name: object, value: object, full: bool) -> list[str]:
+    """One redacted payload field. Redact first, then cut; a cut is always announced on its own line."""
+    name = " ".join(_r(str(name)).split())
+    if isinstance(value, (bool, int, float)):
+        return [_Plain(f"  {name}: {json.dumps(value)}")]
+    text = value if isinstance(value, str) else json.dumps(value, indent=2, default=str)
+    head = f"  {name}: "
+    line = clean(redact_approval(clean(head + text)))
+    limit = len(line) if full else len(head) + _MAX_VALUE
+    lines = [line[:limit].replace("\n", "\n    ")]
+    if len(line) > limit:
+        lines.append(f"    ... cut here, hidden characters: {len(line) - limit}")
+    return lines
+
+
+def _approval_lines(frame: dict, full: bool = False) -> list[str]:
     lines = [f"APPROVAL  {redact_approval(_s(frame.get('toolName')))}"]
     if _s(frame.get("description")):
         lines.append(redact_approval(_s(frame["description"])))
@@ -159,15 +240,16 @@ def _approval_lines(frame: dict) -> list[str]:
         safe = redact_approval(payload)
         if _s(safe.get("type")):
             lines.append(f"type: {safe['type']}")
-        keys = [k for k in _FULL_PREVIEW if k in safe]
-        keys += [k for k in safe if k not in keys and k != "type"]
-        for key in keys:
-            value = safe[key]
-            text = value if isinstance(value, str) else json.dumps(value, indent=2, default=str)
-            lines.append(f"  {key}: " + _clip(text).replace("\n", "\n    "))
+        fields, rest = _price(safe)
+        if rest.get("kind") == rest.get("type"):
+            rest.pop("kind", None)  # the type again
+        keys = [k for k in _FULL_PREVIEW if k in rest]
+        keys += [k for k in rest if k not in keys and k not in _INTERNAL]
+        for name, value in fields + [(k, rest[k]) for k in keys]:
+            lines += _field(name, value, full)
     credits = frame.get("estimatedCredits")
-    if isinstance(credits, (int, float)) and not isinstance(credits, bool):
-        lines.append(f"credits: {credits}")
+    if _finite(credits):
+        lines.append(f"estimate: {_estimate(credits)}" if credits > 0 else f"credits: {credits}")
     if _s(frame.get("reflection")):
         lines.append(f"reflection: {redact_approval(frame['reflection'])}")
     if frame.get("repeat") == "after_failure":
@@ -177,13 +259,28 @@ def _approval_lines(frame: dict) -> list[str]:
 
 def _print(lines: list[str]) -> None:
     for line in lines:
-        out(line)
+        _out(line) if isinstance(line, _Plain) else out(line)
 
 
-def _decide(ask, prompt: str, allowed: dict[str, str]) -> tuple[str, str]:
-    """Re-prompt until the first word is an allowed key; no default exists."""
+def _uncut(members: list[tuple[str, dict]]) -> list[str]:
+    """The (heading, frame) cards that were cut, whole; empty when nothing was cut."""
+    lines: list[str] = []
+    for head, frame in members:
+        whole = _approval_lines(frame, full=True)
+        if whole != _approval_lines(frame):
+            lines += [head, *whole] if head else whole
+    return lines
+
+
+def _decide(ask, prompt: str, allowed: dict[str, str], uncut: list[str] | None = None) -> tuple[str, str]:
+    """Re-prompt until the first word is an allowed key; no default exists. v prints `uncut`, never answers."""
+    if uncut:
+        prompt = prompt.removesuffix(": ") + " / [v]iew full text: "
     while True:
         head, note = _verb(_read(ask, prompt))
+        if uncut and head in ("v", "view"):
+            _print(uncut)
+            continue
         if head in allowed:
             return allowed[head], note
 
@@ -223,11 +320,11 @@ def approval_needed(frame: dict, ask, st: Turn) -> list[dict] | None:
     if kind == "clarify":
         reply = _clarify(frame, ask)
     elif kind == "known":
-        choice, note = _decide(ask, "approve? [y]es / [n]o (+note): ", _YN)
+        choice, note = _decide(ask, "approve? [y]es / [n]o (+note): ", _YN, _uncut([("", frame)]))
         reply = approval_response_frame(tid, choice == "y", note or None, choice == "n")
     else:
         out("unrecognised action; can only reject")
-        _, note = _decide(ask, "reject? [n]o: ", _NO)
+        _, note = _decide(ask, "reject? [n]o: ", _NO, _uncut([("", frame)]))
         reply = approval_response_frame(tid, False, note or None, True)
     return [reply]
 
@@ -269,13 +366,20 @@ def approval_batch_ready(frame: dict, ask, st: Turn) -> list[dict] | None:
     plain = [m for m in live if m not in clarify]
     note = ""
     approve = False
+    uncut = _uncut([(heads[m["taskId"]], m) for m in live])
+    estimates = [m["estimatedCredits"] for m in live if _finite(m.get("estimatedCredits"))]
+    if _finite(total := sum(estimates)) and total > 0:
+        out(f"estimates together: {_estimate(total)}")
     if reject_only:
         out("batch has an unrecognised or missing action; can only reject")
-        _, note = _decide(ask, "reject this batch? [n]o: ", _NO)
+        _, note = _decide(ask, "reject this batch? [n]o: ", _NO, uncut)
     elif plain:
         suffix = " (clarify questions are asked separately)" if clarify else ""
         choice, note = _decide(
-            ask, f"approve all {len(plain)} listed actions in this batch? [y]es / [n]o{suffix}: ", _YN
+            ask,
+            f"approve all {len(plain)} listed actions in this batch? [y]es / [n]o{suffix}: ",
+            _YN,
+            uncut,
         )
         approve = choice == "y"
     cancel = not approve and not clarify
