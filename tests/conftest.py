@@ -97,6 +97,8 @@ def serve_fake_api():
         {"token": "jwt2.payload.sig", "expiresIn": 900},
     )
     api.handlers["/api/auth/cli/logins/{login_id}/revoke"] = lambda _req: (200, {})
+    # C9 is the chat that tests open when they do not care about its history
+    api.handlers["/api/sessions/C9/messages"] = lambda _req: (200, {"messages": []})
     server = _Server(api)
     host, port = server.server_address
     api.url = f"http://{host}:{port}"
