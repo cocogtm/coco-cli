@@ -14,7 +14,7 @@ import struct
 import sys
 import termios
 import time
-from contextlib import contextmanager, suppress
+from contextlib import suppress
 
 from prompt_toolkit import PromptSession
 from prompt_toolkit.application import create_app_session
@@ -54,14 +54,33 @@ def _tell_terminal(data: bytes) -> None:
 
 
 class _Input(Vt100Input):
-    early = False  # input was waiting when the prompt opened
+    """Keys work again after a paste without its end mark.
 
-    def flush_keys(self):
-        # Called when no input came for a moment. While a turn runs, the system cuts a pasted line at
-        # 4 KB, with the end mark: without this, the prompt would wait for that mark for ever.
-        if self.early and getattr(self.vt100_parser, "_in_bracketed_paste", False):
+    While a turn runs, the system cuts a pasted line at 4 KB, and the end mark with it. The prompt would
+    wait for the mark for ever. A slow paste looks the same, so silence alone must not end it: one Enter
+    after the silence does. It only shows the text; the next Enter sends it.
+    """
+
+    _silent = False
+
+    def _unfinished(self) -> str | None:
+        parser = self.vt100_parser
+        return parser._paste_buffer if parser._in_bracketed_paste else None
+
+    def read_keys(self):
+        before, silent, self._silent = self._unfinished(), self._silent, False
+        keys = super().read_keys()
+        after = self._unfinished()
+        if silent and before is not None and after in (before + "\r", before + "\n", before + "\x03"):
+            self.vt100_parser._paste_buffer = before  # this key is not a part of the text
             self.vt100_parser.feed(_PASTE_END.decode())
-        self.early = False
+            if after.endswith("\x03"):
+                self.vt100_parser.feed("\x03")
+            keys, self._buffer = keys + self._buffer, []
+        return keys
+
+    def flush_keys(self):  # called when no input came for half a second
+        self._silent = True
         return super().flush_keys()
 
 
@@ -165,12 +184,7 @@ class LineEditor:
         _tell_terminal(b"\r\x1b[K")  # keys typed before the prompt left their echo on this line
         try:
             # the loop can print while the prompt is open (a reconnect): that text goes above the prompt
-            with (
-                self._key_by_key(),
-                create_app_session(input=source, output=screen),
-                patch_stdout(raw=True),
-            ):
-                source.early = self._waiting()
+            with create_app_session(input=source, output=screen), patch_stdout(raw=True):
                 line = session.prompt(
                     [("bg:ansidefault", prompt)],  # with a style, the space at its end is written too
                     pre_run=self._exit,
@@ -219,23 +233,15 @@ class LineEditor:
         count = struct.unpack("i", fcntl.ioctl(self._fd, termios.FIONREAD, bytes(4)))[0]
         return count == 0 and os.read(self._fd, 1) == b""
 
-    @contextmanager
-    def _key_by_key(self):
-        """Input can be read before its Enter: a line that is not complete counts as waiting too."""
+    def _drop_waiting_input(self) -> None:
+        """What was typed or pasted before this question must not answer it."""
         before = termios.tcgetattr(self._fd)
         mode = termios.tcgetattr(self._fd)
-        mode[3] &= ~(termios.ICANON | termios.ECHO)  # Ctrl-C still works
+        mode[3] &= ~(termios.ICANON | termios.ECHO)  # also a line without its Enter; Ctrl-C still works
         mode[6][termios.VMIN], mode[6][termios.VTIME] = 1, 0
         termios.tcsetattr(self._fd, termios.TCSANOW, mode)
         try:
-            yield
-        finally:
-            termios.tcsetattr(self._fd, termios.TCSANOW, before)
-
-    def _drop_waiting_input(self) -> None:
-        """What was typed or pasted before this question must not answer it."""
-        seen, wait = b"", 0.0
-        with self._key_by_key():
+            seen, wait = b"", 0.0
             while not self._stop and self._waiting(wait):
                 chunk = os.read(self._fd, 4096)
                 if not chunk:
@@ -243,3 +249,5 @@ class LineEditor:
                 seen += chunk
                 cut = seen.rfind(_PASTE_START) > seen.rfind(_PASTE_END)
                 wait = _CUT_PASTE if cut else _QUIET
+        finally:
+            termios.tcsetattr(self._fd, termios.TCSANOW, before)

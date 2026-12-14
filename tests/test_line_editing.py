@@ -161,20 +161,58 @@ def test_a_long_paste_arrives_whole(terminal, fake_ws) -> None:
     assert _chats(fake_ws) == [text]
 
 
-def test_a_paste_that_the_system_cuts_does_not_lock_the_prompt(terminal, fake_ws) -> None:
+@pytest.fixture
+def paste_across_the_end_of_a_turn(terminal, fake_ws):
+    """The turn ends between two parts of a paste."""
+
+    def run(*parts: bytes) -> None:
+        ready = threading.Event()
+        _serve_cards(fake_ws, [], ready)
+        terminal.type("go", _ENTER)
+        terminal.wait_for(b"working")
+        os.write(terminal.fd, b"\x1b[200~" + parts[0])
+        terminal.settle()
+        ready.set()
+        terminal.wait_for(b"web: ")
+        fake_ws.on_chat = None
+        for part in parts[1:]:
+            terminal.settle(0.8)
+            os.write(terminal.fd, part)
+        terminal.settle(0.8)
+        assert _chats(fake_ws) == ["go"]
+
+    return run
+
+
+def test_a_paste_that_the_system_cuts_is_shown_by_enter(
+    terminal, fake_ws, paste_across_the_end_of_a_turn
+) -> None:
     """A line above 4 KB that is pasted while a turn runs loses its end, and the end mark."""
-    ready = threading.Event()
-    _serve_cards(fake_ws, [], ready)
-    terminal.type("go", _ENTER)
-    terminal.wait_for(b"working")
-    terminal.paste("x" * 6000)
+    paste_across_the_end_of_a_turn(b"x" * 6000 + b"\x1b[201~")
+    start = len(terminal.output)
+    terminal.type(_ENTER)
+    terminal.wait_after(start, b"xxx")
     terminal.settle()
-    ready.set()
-    terminal.wait_for(b"web: ")
-    terminal.settle(1)
-    fake_ws.on_chat = None
+    assert _chats(fake_ws) == ["go"]
     terminal.send("end")
     assert _chats(fake_ws)[1].startswith("xxx") and _chats(fake_ws)[1].endswith("xend")
+
+
+def test_ctrl_c_works_after_a_paste_that_the_system_cuts(
+    terminal, fake_ws, paste_across_the_end_of_a_turn
+) -> None:
+    paste_across_the_end_of_a_turn(b"x" * 6000 + b"\x1b[201~")
+    terminal.type(_CTRL_C)
+    assert terminal.finish() == Exit.OK
+    terminal.assert_restored()
+
+
+def test_a_slow_paste_across_the_end_of_a_turn_is_one_text(
+    terminal, fake_ws, paste_across_the_end_of_a_turn
+) -> None:
+    paste_across_the_end_of_a_turn(b"one\r", b"two\r", b"three\r", b"\x1b[201~")
+    terminal.send()
+    assert _chats(fake_ws) == ["go", "one\ntwo\nthree"]
 
 
 def test_a_slow_paste_is_still_one_text(terminal, fake_ws) -> None:
