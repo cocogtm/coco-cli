@@ -99,6 +99,9 @@ def serve_fake_api():
     api.handlers["/api/auth/cli/logins/{login_id}/revoke"] = lambda _req: (200, {})
     # C9 is the chat that tests open when they do not care about its history
     api.handlers["/api/sessions/C9/messages"] = lambda _req: (200, {"messages": []})
+    api.handlers["/api/conversations/C9/autonomy"] = lambda req: (
+        200, {"autonomyMode": "autonomous", **(req["body"] or {})}
+    )
     server = _Server(api)
     host, port = server.server_address
     api.url = f"http://{host}:{port}"

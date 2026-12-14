@@ -182,7 +182,7 @@ def test_ctrl_c_while_connecting_drops_the_half_open_session(
     chats = [f for c in fake_ws.conns for f in c["frames"] if f["type"] == "chat"]
     assert [c["message"] for c in chats] == ["hello"]  # first chat on a fresh session
     assert chats[0]["startNew"] is True
-    assert capsys.readouterr().err == ""
+    assert capsys.readouterr().err == "mode: unknown (not connected)\n"
     assert fake_ws.conns[-1]["frames"][0]["type"] == "session_ready"
 
 

@@ -85,7 +85,9 @@ def test_startup_failure_prompts_and_first_chat_connects_lazily(
             assert repl._client is None
             assert all(not conn["frames"] for conn in fake_ws.conns)
             assert load(fake_ws.url) is not None
-            assert len(capsys.readouterr().err.splitlines()) <= 1
+            shown = capsys.readouterr().err.splitlines()
+            assert shown[-1] == "mode: unknown (not connected)"
+            assert len(shown) <= 2
             if failure == "api_unavailable":
                 assert len(fake_api.requests) == 1
                 fake_api.handlers["/api/auth/cli/refresh"] = refresh

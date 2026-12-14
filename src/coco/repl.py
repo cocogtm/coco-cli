@@ -8,7 +8,7 @@ import sys
 import threading
 import urllib.parse
 
-from coco import cards, creds, files, herdr, resources
+from coco import autonomy, cards, creds, files, herdr, resources
 from coco.authapi import AccessToken, ApiError, ApiTimeout, AuthError, InvalidGrant
 from coco.config import Exit
 from coco.output import describe, err, notice, out
@@ -42,6 +42,7 @@ _SIGINT = 130
 _DRAIN = 2  # seconds to wait for a cancel to be answered
 _RECENT = 10  # messages shown when a chat is opened, and chats in the picker
 _LOAD_TIMEOUT = 15  # seconds for the history or the chat list
+_MODE_WAIT = 3  # seconds the prompt waits for the mode, a token refresh included
 
 # the server pushes these at connect, with no conversationId: never the answer to a chat
 _INTERRUPTED = "request interrupted; resend"
@@ -127,7 +128,9 @@ class Repl:
         self._cancelling = False
         self._owed: str | None = None
         self._owed_first = False  # cancelled turn whose conversation id was not known yet
-        self.mode: str | None = None
+        self.mode: str | None = None  # the mode on the screen; None: unknown
+        self._mode_note = "not connected"  # where the mode comes from, or why it is unknown
+        self._chosen: str | None = None  # the last /mode of this session: new chats start in it
         self.attachments: list[dict] = []
 
     async def _prompt(self) -> str:
@@ -297,6 +300,13 @@ class Repl:
                 status = runner.run(self._startup_connect())
                 if status is not None:
                     return status
+                try:
+                    if self._client is None:  # the connect error is on the screen; do not wait again
+                        self._print_mode()
+                    else:
+                        runner.run(self._show_mode())
+                except _Stop as stop:
+                    return stop.code
                 while True:
                     try:
                         if self._reported != "blocked":
@@ -317,25 +327,21 @@ class Repl:
                     text = line.strip()
                     if text == "/quit":
                         break
-                    if text == "/new":
-                        self.conversation_id = None
-                        self._started = False
-                        self.mode = None
-                        out("new conversation")
-                        self._set_mode("")
-                        continue
-                    if text == "/mode" or text.startswith("/mode "):
-                        self._set_mode(text[5:].strip())
-                        continue
                     if text == "/attach" or text.startswith("/attach "):
                         self._attach(text[7:].strip())
                         continue
                     if text == "/stop-run":
                         cards.stop_run(self.access.request, self.conversation_id)
                         continue
-                    if text in ("/chats", "/open") or text.startswith("/open "):
+                    name, _, rest = text.partition(" ")
+                    if text in ("/new", "/chats") or name in ("/open", "/mode"):
                         try:
-                            runner.run(self._open_command(text.partition(" ")[2].strip()))
+                            if text == "/new":
+                                runner.run(self._new_command())
+                            elif name == "/mode":
+                                runner.run(self._mode_command(rest.strip()))
+                            else:
+                                runner.run(self._open_command(rest.strip()))
                         except _Stop as stop:
                             code = stop.code
                             break
@@ -365,22 +371,31 @@ class Repl:
                         self._absorb(client)
         return code
 
-    async def _load(self, fn):
-        """A blocking API read off the loop; Ctrl-C ends the wait, not the session."""
+    async def _load(self, fn, limit: float | None = None):
+        """A blocking API call off the loop; Ctrl-C or `limit` ends the wait, not the session."""
         try:
-            return await self._on_thread(fn, idle=True)
+            async with asyncio.timeout(limit):
+                return await self._on_thread(fn, idle=True)
         except InvalidGrant:
             raise _Stop(await self._revoked(_EXPIRED)) from None
-        except asyncio.CancelledError:
+        except (asyncio.CancelledError, TimeoutError) as exc:
             if self._client is not None and self._client.session_token is None:
                 await self._drop()  # a reconnect cut short leaves no half-open session behind
+            if isinstance(exc, TimeoutError):
+                raise ApiTimeout("request timed out") from None
             raise ApiError("cancelled") from None
+
+    async def _new_command(self) -> None:
+        self.conversation_id = None
+        self._started = False
+        out("new conversation")
+        await self._show_mode()
 
     async def _open_command(self, target: str) -> None:
         """`/open <id>`; `/open` and `/chats` let the user pick the chat first."""
         chat_id = target or await self._pick_chat()
         if chat_id and await self._open_chat(chat_id):
-            self._set_mode("")
+            await self._show_mode()
 
     async def _pick_chat(self) -> str | None:
         try:
@@ -895,17 +910,50 @@ class Repl:
         self._turn_state.linked.add(kind)
         out(f"open in web to answer: {self._card_url(frame)}")
 
-    def _set_mode(self, value: str) -> None:
-        if value == "":
-            out(f"mode: {self.mode or 'not set (server default)'}")
-        elif value not in ("ask", "autonomous"):
-            err("usage: /mode ask|autonomous")
+    def _print_mode(self) -> None:
+        say = out if self.interactive else err  # a script may read stdout
+        say(f"mode: {self.mode or 'unknown'} ({self._mode_note})")
+
+    async def _show_mode(self) -> None:
+        """Print the mode of the next turn: the choice for a new chat, else what the server says."""
+        chat_id = self.conversation_id
+        if self._chosen and not chat_id:
+            self.mode, self._mode_note = self._chosen, "chosen in this session"
         else:
-            self.mode = value
-            out(f"mode: {value}")
-            if value == "autonomous":
-                out("autonomous: record writes run without asking; sends, deletes and paid "
-                    "lookups still ask.")
+            self.mode = None
+            try:
+                self.mode, self._mode_note = await self._load(
+                    lambda: autonomy.lookup(self.access, chat_id, _MODE_WAIT), _MODE_WAIT
+                )
+            except (ApiError, AuthError) as exc:
+                self._mode_note = str(exc)
+        self._print_mode()
+
+    async def _mode_command(self, value: str) -> None:
+        """`/mode` shows the mode; `/mode <value>` saves it, or keeps it for a chat with no id yet."""
+        chat_id = self.conversation_id
+        if value and value not in autonomy.MODES:
+            err("usage: /mode " + "|".join(autonomy.MODES))
+            return
+        if value and chat_id:
+            try:
+                await self._load(
+                    lambda: autonomy.store(self.access, chat_id, value, _LOAD_TIMEOUT)
+                )
+            except (ApiError, AuthError) as exc:
+                err(f"could not save the mode: {exc}")
+                if self.mode in autonomy.STRICT:
+                    self._print_mode()  # still true: the next chat frame carries it
+                else:
+                    await self._show_mode()
+                return
+            self.mode, self._mode_note, self._chosen = value, autonomy.SAVED, value
+            self._print_mode()
+        else:
+            self._chosen = value or self._chosen
+            await self._show_mode()
+        if value == "autonomous":
+            (out if self.interactive else err)(autonomy.AUTONOMOUS)
 
     def _attach(self, path: str) -> None:
         if path == "":
@@ -922,7 +970,10 @@ class Repl:
 
     def _chat_frame(self, message: str) -> dict:
         extra: dict = {}
-        if self.mode:
+        # The server saves this mode for the chat before the turn. Safe and Ask go with each message, so
+        # a change made elsewhere never makes the turn less strict than the screen. Autonomous goes only
+        # until the chat has an id: after that it could undo a stricter choice made in the web app.
+        if self.mode in autonomy.STRICT or (self._chosen and not self.conversation_id):
             extra["autonomyMode"] = self.mode
         if self.attachments:
             extra["attachments"] = list(self.attachments)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import os
 import pty
 import select
@@ -162,6 +163,39 @@ def test_ctrl_c_stops_the_history_load_and_ends_the_picker(
         session.wait_for(b"1. First chat  (age unknown)")
         session.wait_for(b"open chat number")
         os.write(session.fd, b"\x03")
+        code = session.finish()
+    finally:
+        late.set()
+        os.close(session.fd)
+    text = session.output.decode(errors="replace")
+    assert code == 0, text
+    assert "Traceback" not in text, text
+
+
+def test_ctrl_c_stops_the_mode_lookup_at_start(fake_ws, fake_api, one_origin, cfg_home) -> None:
+    late = threading.Event()
+    loading = threading.Event()
+
+    def slow(_req: dict) -> tuple[int, dict]:
+        loading.set()
+        late.wait(_DEADLINE)
+        return 200, {"autonomyMode": "ask"}
+
+    payload = base64.urlsafe_b64encode(b'{"sub": "u-1"}').decode().rstrip("=")
+    fake_api.handlers["/api/auth/cli/refresh"] = lambda _req: (
+        200, {"token": f"h.{payload}.s", "expiresIn": 900}
+    )
+    fake_api.handlers["/api/settings/u-1"] = slow
+    save(one_origin, {"refreshToken": "coco_cli_RT"})
+    session = _Session(one_origin)
+    try:
+        assert loading.wait(_DEADLINE)
+        os.write(session.fd, b"\x03")
+        session.wait_for(b"mode: unknown (cancelled)")
+        session.wait_for(b"> ")
+        os.write(session.fd, b"hello\n")
+        session.wait_for(b"hi there")
+        os.write(session.fd, b"/quit\n")
         code = session.finish()
     finally:
         late.set()

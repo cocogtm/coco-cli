@@ -221,7 +221,9 @@ def test_connect_timeout_exits_timeout(fake_ws, fake_api, cfg_home, capsys, monk
     ).run()
     assert code == 3
     captured = capsys.readouterr()
-    assert captured.err.splitlines() == ["connection timed out", "connection timed out"]
+    assert captured.err.splitlines() == [
+        "connection timed out", "mode: unknown (not connected)", "connection timed out",
+    ]
     blob = captured.out + captured.err
     assert "jwt2" not in blob
     assert "coco_cli_RT" not in blob
