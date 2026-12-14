@@ -186,7 +186,7 @@ NOT_APPROVED = "not approved, so it did not run"
         (_stored({"error": "timeout <5s>"}), "failed t: timeout <5s>"),
         ("Error executing tool deal_get: boom", "failed t: boom"),
         ({"result": '{"reauthorization_required": true, "provider_display_name": "HubSpot"}'},
-         "failed t: connect HubSpot again: `coco open integrations`"),
+         "failed t: HubSpot connection expired"),
         ({"success": False, "denied": True, "error": "denied_by_user", "note": "Do not ask again."},
          f"not run t: {NOT_APPROVED}"),
         ({"queued_for_approval": False, "not_run": True, "note": "Not run: it expired."},
