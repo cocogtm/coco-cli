@@ -52,7 +52,10 @@ def one_origin(fake_ws, fake_api):
         await state["stop"].wait()
         server.close()
 
-    thread = threading.Thread(target=lambda: loop.run_until_complete(main()), daemon=True)
+    # asyncio.run: a request that the CLI abandoned is cancelled here, not left on a closed loop
+    thread = threading.Thread(
+        target=lambda: asyncio.run(main(), loop_factory=lambda: loop), daemon=True
+    )
     thread.start()
     assert ready.wait(5)
     try:
