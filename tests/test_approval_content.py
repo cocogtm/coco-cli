@@ -160,7 +160,7 @@ def test_without_a_terminal_a_cut_write_card_is_still_refused(drive, capsys) -> 
 
 def test_harmless_numbers_and_flags_are_shown(capsys) -> None:
     fields = {"sessionCostCredits": 25, "input_tokens": 1200, "inputTokens": 7, "tokenBudget": 0.5,
-              "max_sessions": 3, "credits_per_token": 2, "pricePerSession": 4, "has_token": True,
+              "max_sessions": 3, "session_count": 6, "credits_per_token": 2, "pricePerSession": 4, "has_token": True,
               "sessionActive": False}
     assert redact_approval(fields) == fields
     assert redact_approval({"usage": [{"maxTokens": 9}]}) == {"usage": [{"maxTokens": 9}]}
@@ -172,7 +172,8 @@ def test_harmless_numbers_and_flags_are_shown(capsys) -> None:
 def test_secrets_stay_hidden(capsys) -> None:
     secrets = {"session": "S1x", "sessionCostCredits": "S2x", "input_tokens": "S3x", "api_token": "S4x",
                "token": 918273, "access_token": 918273, "session_id": 918273, "sessionId": 918273,
-               "token_value": 918273, "sessionid": 918273, "password": 918273, "secret_tokens": 918273,
+               "token_value": 918273, "sessionid": 918273,
+               "token_2fa": 918273, "session_identifier": 918273, "session_token_v2": 918273, "password": 918273, "secret_tokens": 918273,
                "code": 918273, "tokens": ["S5x"], "session_data": {"n": "S6x"}}
     assert set(redact_approval(secrets).values()) == {"[redacted]"}
     payload = {"type": "mcp_write", **secrets, "deep": [{"more": secrets}],
