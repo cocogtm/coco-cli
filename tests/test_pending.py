@@ -333,6 +333,19 @@ def test_json_for_the_read_commands(hub) -> None:
     assert got["item"] == hub.items[1] and got["content"] == hub.gate
 
 
+def test_json_hides_what_the_text_hides(hub) -> None:
+    secret = {"headers": {"Cookie": "sid=plain-cookie"}, "note": "password=hunter2", "token": "abc123"}
+    hub.gate["payload"] = {"inputs": secret}
+    hub.write["display"] = {"host": "x.co", "body_preview": secret}
+    hub.draft["config"] = secret
+    hub.items[0]["title"] = "password=hunter2"
+    for argv in (["list"], ["show", GATE], ["show", WRITE], ["show", DRAFT]):
+        code, shown, _err = hub.run(*argv, "--json", terminal=False)
+        assert code == Exit.OK and json.loads(shown)
+        for text in ("plain-cookie", "hunter2", "abc123"):
+            assert text not in shown, argv
+
+
 def test_an_empty_list_says_so_only_on_a_terminal(hub) -> None:
     hub.items = []
     hub.answer("/api/tasks", 200, {"tasks": []})

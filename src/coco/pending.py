@@ -277,7 +277,8 @@ def run(access: AccessToken, args) -> int:
 
 
 def _json(payload: dict) -> None:
-    out(json.dumps(redact_obj(payload), sort_keys=True, indent=2), redacted=True)
+    payload = redact_obj(cards.redact_approval(payload))  # as strict as the text: it is the same content
+    out(json.dumps(payload, sort_keys=True, indent=2), redacted=True)
 
 
 def _ask(prompt: str) -> str:
