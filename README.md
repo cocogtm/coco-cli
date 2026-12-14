@@ -41,6 +41,8 @@ Upgrade: `uv tool upgrade joinco` / `pipx upgrade joinco`. Uninstall: `uv tool u
     | Ctrl-D on an empty line | End the session at `> `; close the chat list; cancel the turn at a question. |
 
     A pasted text with several lines is one message, and only Enter sends it. Text that you type or paste before a question appears never answers it. The history is not saved to disk, and answers to questions are not in it. With piped input, with `TERM=dumb` or when the output goes to a file, there is no editor: each line is one message.
+  - If Coco cannot find the open chat any more, the CLI says that your message was not sent, and the next message starts a new chat. A mode that you chose with `/mode` stays, and attached files stay ready.
+  - A tool line starts with `ok`, `failed`, `not run` (with the reason), `waiting` (for your approval) or `unclear` (the result is not readable).
   - An unknown id gives `no such chat` and the current chat stays open. `coco --conversation <unknown id>` starts a new chat on a terminal and exits with code 1 without one.
 - `coco open <page>` - open a Coco page in the browser (same-origin app paths only)
 - `coco strategies list [--status <status>] [--include-archived] | show <id> | pause <id> [--reason <text>] [--note <text>] | resume <id> [--note <text>] | run <id>`
