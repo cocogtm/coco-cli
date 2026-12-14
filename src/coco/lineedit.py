@@ -14,7 +14,7 @@ import struct
 import sys
 import termios
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 
 from prompt_toolkit import PromptSession
 from prompt_toolkit.application import create_app_session
@@ -44,6 +44,13 @@ def _harmless(text: str) -> str:
     """Typed or pasted text without control characters and broken bytes; every line break is LF."""
     text = text.replace("\r\n", "\n").replace("\r", "\n")
     return clean(text).encode("utf-8", "ignore").decode("utf-8")
+
+
+def _tell_terminal(data: bytes) -> None:
+    try:
+        os.write(sys.__stdout__.fileno(), data)
+    except OSError:  # the terminal is gone: the session must still end in the normal way
+        pass
 
 
 class _Input(Vt100Input):
@@ -78,7 +85,7 @@ class LineEditor:
     def start(self) -> None:
         if not self._draws:
             return
-        os.write(sys.stdout.fileno(), _MARKS_ON)  # also while a turn runs: that paste is one text too
+        _tell_terminal(_MARKS_ON)  # also while a turn runs: that paste is one text too
         if signal.getsignal(signal.SIGTERM) is signal.SIG_DFL:
             try:
                 signal.signal(signal.SIGTERM, self._terminated)
@@ -92,9 +99,10 @@ class LineEditor:
         if not self._draws:
             return
         if self._open:  # the prompt thread hangs: restore without it
-            termios.tcsetattr(self._fd, termios.TCSANOW, self._normal)
-            os.write(sys.stdout.fileno(), _RESET)
-        os.write(sys.stdout.fileno(), _MARKS_OFF)
+            with suppress(termios.error):
+                termios.tcsetattr(self._fd, termios.TCSANOW, self._normal)
+            _tell_terminal(_RESET)
+        _tell_terminal(_MARKS_OFF)
         if signal.getsignal(signal.SIGTERM) == self._terminated:
             signal.signal(signal.SIGTERM, signal.SIG_DFL)
 
@@ -135,6 +143,8 @@ class LineEditor:
             if chat and self._end_is_waiting():
                 raise EOFError
             return self._read(prompt, chat)
+        except (OSError, termios.error):  # the terminal is gone
+            raise EOFError from None
         finally:
             self._open = False
 
@@ -152,8 +162,7 @@ class LineEditor:
             output=screen,
         )
         self._app = session.app
-        out = sys.stdout.fileno()
-        os.write(out, b"\r\x1b[K")  # keys typed before the prompt left their echo on this line
+        _tell_terminal(b"\r\x1b[K")  # keys typed before the prompt left their echo on this line
         try:
             # the loop can print while the prompt is open (a reconnect): that text goes above the prompt
             with (
@@ -171,7 +180,7 @@ class LineEditor:
         finally:
             self._app = None
             if not self._finished:
-                os.write(out, _MARKS_ON)  # the prompt has switched it off
+                _tell_terminal(_MARKS_ON)  # the prompt has switched it off
         return _harmless(line) if isinstance(line, str) else line
 
     def _bindings(self) -> KeyBindings:
