@@ -22,10 +22,12 @@ _LABELS = {
 _REVIEWS = {"D": "belief_review", "F": "meta_review"}
 _SAME = ("name", "status", "config", "archived_at")  # a draft: its other fields change without the user
 _NO_PRICE = "the server gives no price for this action"
+# strategy_executor.py: an approved gate ends with `external_dispatch_disabled`, before the tool is called
+_NOT_DONE = "At present the server does not do the action after an approval: the run then ends as failed."
 _QUESTIONS = {  # (kind, approve)
     ("A", True): strategies._TEXTS["approve"][0] + "?",
     ("A", False): "This cannot be undone: reject the draft {name}?",
-    ("B", True): "Approve the action {name}? Coco then continues the run.",
+    ("B", True): f"Approve the action {{name}}? {_NOT_DONE}",
     ("B", False): "Reject the action {name}? The run then ends as failed.",
     ("D", True): "Confirm the belief {name}?",
     ("D", False): "Reject the belief {name}? Nothing changes then.",
@@ -37,7 +39,7 @@ _QUESTIONS = {  # (kind, approve)
 _DONE = {  # (kind, approve): the status that means yes, the words of the web app; the reviews have their own
     ("A", True): ("running", "Strategy approved. It starts now."),
     ("A", False): ("rejected", "Strategy rejected"),
-    ("B", True): ("approved", "Approval recorded; execution was not dispatched."),
+    ("B", True): ("approved", f"Approval recorded. {_NOT_DONE}"),
     ("B", False): ("denied", "Action rejected"),
     (_WRITE, True): ("approved", "Write approved"),
     (_WRITE, False): ("rejected", "Write declined"),

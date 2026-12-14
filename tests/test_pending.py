@@ -212,6 +212,19 @@ def test_the_question_comes_first_and_no_changes_nothing(hub, ident, word, reque
     assert line not in shown and "Nothing was sent." in err
 
 
+def test_approving_a_gate_says_that_the_action_is_not_done(hub) -> None:
+    """The worker ends the run at this step: `external_dispatch_disabled` in strategy_executor.py.
+
+    test_approved_gated_headless_step_terminates_without_dispatch in the backend is the rule.
+    """
+    hub.answer(_GATE, 200, {"status": "approved", "idempotent": False})
+    _code, shown, _err = hub.run("approve", GATE)
+    question, result = shown.splitlines()[-2:]
+    for line in (question, result):
+        assert "does not do the action" in line and "the run then ends as failed" in line
+        assert "continues" not in line
+
+
 def test_approving_a_draft_says_that_the_strategy_starts(hub) -> None:
     _code, shown, _err = hub.run("approve", DRAFT, typed="n\n")
     assert "This approves the draft and starts it." in shown

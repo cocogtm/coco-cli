@@ -97,7 +97,7 @@ Upgrade: `uv tool upgrade joinco` / `pipx upgrade joinco`. Uninstall: `uv tool u
     | Kind | `approve` | `reject` |
     |---|---|---|
     | strategy draft | Approves the draft and starts one run now. | Closes the draft; this cannot be undone. |
-    | action approval (a step of a strategy run) | The run continues. | The run ends as failed. |
+    | action approval (a step of a strategy run) | Records the approval. At present the server does not do the action after it, and the run ends as failed. | The run ends as failed. |
     | belief proposal, meta proposal | Confirms or applies it, as in `/review`. | Nothing changes. |
     | captured write (of a task) | Coco executes the write. | Coco does not make the change. |
     | paused strategy | Use `coco strategies resume <id>`. | - |
