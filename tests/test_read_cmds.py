@@ -186,13 +186,14 @@ def test_chats_and_task_show_omit_tokens(fake_api, cfg_home, capsys) -> None:
     }
     fake_api.handlers["/api/conversations"] = lambda _req: (200, chats)
     fake_api.handlers["/api/sessions/sess-1/messages"] = lambda _req: (200, messages)
-    fake_api.handlers["/api/tasks/by-ref/T9"] = lambda _req: (200, task)
+    ref = "todo:1a2b3c4d-0000-4000-8000-000000000001"
+    fake_api.handlers["/api/tasks/by-ref/" + quote(ref, safe="")] = lambda _req: (200, task)
 
     list_code = main(["chats", "list", "--limit", "2", "--offset", "0", "--app", app])
     list_out = capsys.readouterr()
     show_code = main(["chats", "show", "sess-1", "--app", app])
     show_out = capsys.readouterr()
-    task_code = main(["tasks", "show", "T9", "--app", app])
+    task_code = main(["tasks", "show", ref, "--app", app])
     task_out = capsys.readouterr()
 
     chat_hits = _hits(fake_api, "/api/conversations")

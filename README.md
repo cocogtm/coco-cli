@@ -46,7 +46,10 @@ Upgrade: `uv tool upgrade joinco` / `pipx upgrade joinco`. Uninstall: `uv tool u
   - An unknown id gives `no such chat` and the current chat stays open. `coco --conversation <unknown id>` starts a new chat on a terminal and exits with code 1 without one.
 - `coco open <page>` - open a Coco page in the browser (same-origin app paths only)
 - `coco strategies list [--status <status>] [--include-archived] | show <id> | pause <id> [--reason <text>] [--note <text>] | resume <id> [--note <text>] | run <id>`
-- `coco tasks list [--board-status <s>]... [--source <s>]... [--owner <o>] [--urgency <u>] [--query <text>] [--scheduled] | show <ref> | create <title> [--description <text>] [--urgency <u>] [--due <date>] | execute <ref>`
+- `coco tasks list [--board-status <s>]... [--source <s>]... [--owner <o>] [--urgency <u>] [--query <text>] [--scheduled] | show <ref> | create <title> [--description <text>] [--urgency <u>] [--due <date>] [--impact <0-100>] [--effort S|M|L|XL] [--repeat <when>] [--timezone <zone>] | execute <ref> | done <ref> | decline <ref> | owner <ref> coco|user | pause <ref> | resume <ref> | delete <ref>`
+  - `<ref>` is the ref that `list` shows, or the first characters of its id (at least 4). When several tasks match, the CLI lists them and changes nothing.
+  - `--repeat` takes `daily`, `weekdays`, `weekly on Tue` or `monthly on 15`, each with an optional `at 14:30` (default 09:00). The time zone is UTC, as in the web app, unless you give `--timezone Europe/Berlin`.
+  - `pause`, `resume` and `delete` are for your own repeating tasks, as in the web app. `delete` also removes the schedule and the run history and cannot be undone. `execute`, `done` and `decline` are for tasks that do not repeat.
 - `coco chats list [--limit <n>] [--offset <n>] | show <id> | delete <id>`
 
 Read commands take `--json`; write commands prompt for confirmation; `--yes` skips the prompt only when stdin is not a terminal (on a terminal it always prompts). Global flags: `--app <url>`, `--conversation <id>`.
