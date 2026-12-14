@@ -22,8 +22,8 @@ from coco.config import Exit
 from coco.creds import save
 
 _COMMANDS = (
-    "/help", "/new", "/chats", "/open", "/mode", "/attach", "/download", "/review", "/credits", "/retry",
-    "/stop-run", "/quit",
+    "/help", "/new", "/chats", "/open", "/mode", "/model", "/attach", "/download", "/review", "/credits",
+    "/retry", "/stop-run", "/quit",
 )
 _COCO_WORDS = ("/strategy", "/research", "/clear")  # SLASH_COMMANDS in ChatInput.tsx
 _START = "mode: autonomous (account default) | type /help"

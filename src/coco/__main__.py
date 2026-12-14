@@ -66,6 +66,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--app", default=None, help=_APP)
     parser.add_argument("--conversation", default=None, metavar="ID", help=f"open this chat: {_CHAT}")
+    parser.add_argument(
+        "--model", default=None, metavar="NAME", help="name or id of the model for the chat; /model lists them"
+    )
+    parser.add_argument(
+        "--strategy", default=None, metavar="ID", help=f"start a chat about this strategy: {_STRATEGY}"
+    )
     sub = parser.add_subparsers(dest="cmd", title="commands", metavar="<command>")
 
     login_parser = _command(sub, "login", "Sign in with the browser.")
@@ -254,7 +260,7 @@ def main(argv: list[str] | None = None) -> int:
             return filecmds.run(app, args)
         if args.cmd == "integrations":
             return integrations.run(app, args)
-        repl = Repl(app, conversation=args.conversation)
+        repl = Repl(app, conversation=args.conversation, model=args.model, strategy=args.strategy)
         code = repl.run()
         if repl.prompt_blocked():
             # A daemon thread still holds the stdin lock; a normal interpreter shutdown would

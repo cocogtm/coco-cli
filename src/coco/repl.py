@@ -18,6 +18,7 @@ from coco import (
     files,
     herdr,
     integrations,
+    models,
     pending,
     resources,
     reviews,
@@ -127,10 +128,15 @@ def _line_editor():
 
 class Repl:
     def __init__(
-        self, app: str, *, conversation=None, read_line=None, access=None, interactive=None
+        self, app: str, *, conversation=None, read_line=None, access=None, interactive=None,
+        model: str | None = None, strategy: str | None = None,
     ) -> None:
         self.app = app
         self.conversation_id = conversation
+        self._asked = (strategy, model)  # --strategy and --model, as typed
+        self._model: models.Model | None = None  # the choice; None: the server decides, as in the web app
+        self._old_model: models.Model | None = None  # back to it when the server refuses the choice
+        self._strategy: dict | None = None  # the server keeps none for a chat: it goes with each message
         self._editor = _line_editor() if read_line is None else None
         self.read_line = read_line or self._editor or input
         self.interactive = sys.stdin.isatty() if interactive is None else interactive
@@ -359,6 +365,9 @@ class Repl:
                 status = runner.run(self._startup_chat())
                 if status is not None:
                     return status
+                status = runner.run(self._startup_choices())
+                if status is not None:
+                    return status
                 status = runner.run(self._startup_connect())
                 if status is not None:
                     return status
@@ -422,6 +431,11 @@ class Repl:
                                 runner.run(self._review_command())
                             elif name == "/mode":
                                 runner.run(self._mode_command(rest))
+                            elif name == "/model":
+                                if runner.run(self._model_command(rest or None)) and rest:
+                                    (out if self.interactive else err)(
+                                        f"model: {self._model.label} (from your next message on)"
+                                    )
                             elif name == "/attach":
                                 runner.run(self._attach_from_library())
                             elif name == "/download":
@@ -484,7 +498,11 @@ class Repl:
         self._files = []
         self._started = False
         self._failed = None
-        out("new conversation")
+        notes = [f"the model stays: {self._model.label}"] if self._model is not None else []
+        if self._strategy is not None:
+            notes.append(f"not about the strategy {resources._named(self._strategy)} any more")
+            self._strategy = None
+        out("new conversation" + (f" ({'; '.join(notes)})" if notes else ""))
         await self._show_mode()
 
     async def _open_command(self, target: str) -> None:
@@ -548,6 +566,12 @@ class Repl:
                 out("Coco still works on this chat; open it again later to see the answer.")
         self._announced = None
         self._announce()
+        # as loadConversation of the web app: the server has the model of the chat, and no strategy for it
+        if self._model is not None:
+            out(f"This chat uses its own saved model, not {self._model.label}.")
+        if self._strategy is not None:
+            out(f"It is not about the strategy {resources._named(self._strategy)}.")
+        self._model = self._old_model = self._strategy = None
         return True
 
     async def _startup_chat(self) -> int | None:
@@ -563,6 +587,27 @@ class Repl:
             return Exit.BACKEND
         self.conversation_id = None
         out("new conversation")
+        return None
+
+    async def _startup_choices(self) -> int | None:
+        """`--strategy` and `--model`, before the first turn. The server ignores a wrong strategy without
+        a word, so it is checked here: a wrong one ends the run and never becomes a normal chat."""
+        strategy, model = self._asked
+        try:
+            if strategy is not None:
+                row = await self._load(lambda: resources._find_strategy(self.access, strategy.strip()))
+                if row.get("archived_at"):
+                    raise ApiError(f"{resources._named(row)} is archived; "
+                                   "`coco strategies unarchive` brings it back")
+                self._strategy = row
+            if model is not None and not await self._model_command(model) and not self.interactive:
+                return Exit.BACKEND  # a script must not go on with another model
+        except _Stop as stop:
+            return stop.code
+        except (ApiError, AuthError) as exc:
+            err(str(exc))
+            err("No chat was started.")
+            return Exit.AUTH if isinstance(exc, AuthError) else _exit_for(exc)
         return None
 
     async def _startup_connect(self) -> int | None:
@@ -761,6 +806,10 @@ class Repl:
             if self._balance < failed.resume_at:
                 err(credits.paused(failed.resume_at - self._balance, failed.resume_at))
                 return None
+        first = failed.frame.get("model")
+        if self._model is not None and first != self._model.id:
+            out(f"The retry uses the model of the first try{f': {first}' if first else ''}. "
+                f"{self._model.label} starts with your next message.")
         return failed
 
     def _look_up_credits(self, loop: asyncio.AbstractEventLoop) -> None:
@@ -1070,7 +1119,10 @@ class Repl:
                 if code is not None:
                     line += f" ({code})"
                 err(line)
-                self._keep_failed(frame)
+                if frame.get("turnId") is None and code in (*models.REFUSED, models.UNCHECKED):
+                    self._leave_model(code)
+                else:
+                    self._keep_failed(frame)
                 return True
             if kind == "cancelled":
                 self._owed = self.conversation_id  # server may still emit that turn's complete
@@ -1102,16 +1154,41 @@ class Repl:
         """As the web app: forget the chat, so that the next message starts a new one."""
         chat = f": {self.conversation_id[:80]}" if self.conversation_id else ""
         err(f"this chat does not exist{chat}")
-        back = "Press Up to get it back." if self._editor is not None else "Type it again to send it."
-        err(f"Your message was not sent. {back}")
-        if self._sent_files:
-            self.attachments = self._sent_files
-            err("The attached files stay ready for the next message.")
+        self._say_not_sent()
         err("The next message starts a new chat, as after `/new`. To find a chat: `coco chats list`.")
+        if self._strategy is not None:
+            err(f"It stays about the strategy {resources._named(self._strategy)}.")
         self.conversation_id = None
         self._files = []
         self._started = False
         self._left_chat = True
+
+    def _say_not_sent(self) -> None:
+        back = "Press Up to get it back." if self._editor is not None else "Type it again to send it."
+        err(f"Your message was not sent. {back}")
+        if self._sent_files:
+            later = [item for item in self.attachments if item not in self._sent_files]
+            self.attachments = [*self._sent_files, *later]  # `later`: added before a /retry
+            err("The attached files stay ready for the next message.")
+
+    def _leave_model(self, code: str) -> None:
+        """The server refused the model before the turn. As the web app: back to the old one, and no resend."""
+        self._say_not_sent()
+        if not self.conversation_id:
+            self._started = False  # no chat was made: the next message starts it
+        if code == models.UNCHECKED:
+            return
+        if self._model is None:
+            err("Choose another model with /model.")
+            return
+        if self._frame.get("model") != self._model.id:  # a /retry with the model of the first try
+            err(f"The next message uses {self._model.label}.")
+            return
+        self._model, self._old_model = self._old_model, None
+        back = models.NONE if self._model is None else f"The model is {self._model.label} again."
+        err(f"{back} To choose another: /model")
+        if not self.interactive:
+            raise _Stop(Exit.BACKEND)  # a script must not go on with another model
 
     def _bootstrap_notice(self, frame: dict) -> bool:
         kind = frame.get("type")
@@ -1309,6 +1386,10 @@ class Repl:
 
     def _print_mode(self, start: bool = False) -> None:
         line = f"mode: {self.mode or 'unknown'} ({self._mode_note})"
+        if start and self._model is not None:
+            line += f" | model: {self._model.label}"
+        if start and self._strategy is not None:
+            line += f" | strategy: {resources._named(self._strategy)}"
         if not self.interactive:
             err(line)  # a script may read stdout
             return
@@ -1356,6 +1437,37 @@ class Repl:
             await self._show_mode()
         if value == "autonomous":
             (out if self.interactive else err)(autonomy.AUTONOMOUS)
+
+    async def _model_command(self, name: str | None) -> bool:
+        """List the models, or set the one with this name for the next messages. False: nothing changed."""
+        try:
+            found = await self._load(lambda: models.lookup(self.access, _LOAD_TIMEOUT))
+        except (ApiError, AuthError) as exc:
+            err(f"could not load the models: {exc}")
+            return False
+        stays = models.NONE if self._model is None else f"The model stays: {self._model.label}"
+        if name is None:
+            for line in models.lines(found, self._model):
+                out(line)
+            out(models.NONE if self._model is None else f"model: {self._model.label}")
+            return True
+        picked = models.named(found, name)
+        if len(picked) != 1:
+            if picked:
+                err(f"{len(picked)} models have the name '{name}'; type the id of one:")
+            else:
+                err(f"no model has the name or the id '{name}'; the choices are:")
+            for line in models.lines(picked or found, self._model):
+                err(line)
+            err(stays)
+            return False
+        if picked[0].locked:
+            err(f"{picked[0].label} is not available: {picked[0].reason}")
+            err(stays)
+            return False
+        if self._model is None or self._model.id != picked[0].id:
+            self._old_model, self._model = self._model, picked[0]
+        return True
 
     def _add_file(self, frame: dict) -> str:
         """Remember a file that Coco made; returns the command that saves it."""
@@ -1459,6 +1571,10 @@ class Repl:
             extra["autonomyMode"] = self.mode
         if self.attachments:
             extra["attachments"] = list(self.attachments)
+        if self._model is not None:
+            extra["model"] = self._model.id
+        if self._strategy is not None:
+            extra["strategyId"] = self._strategy["id"]
         if self.conversation_id:
             return chat_frame(message, conversation_id=self.conversation_id, **extra)
         if not self._started:

@@ -10,6 +10,7 @@ COMMANDS = {  # name: (what can follow it, text)
     "/chats": ("", "List the 10 most recent chats and open one."),
     "/open": ("[<id>]", "Open a chat by its id. Without an id: the same as /chats."),
     "/mode": ("[safe|ask|autonomous]", "Show or change what Coco may do without a question."),
+    "/model": ("[<name or id>]", "List the models, or choose one for your next messages."),
     "/attach": ("[<file.csv>|--library|--clear]",
                 "Add a CSV file to your next message (--library: one that is in Coco), or --clear them."),
     "/download": ("[<number or name>]",
