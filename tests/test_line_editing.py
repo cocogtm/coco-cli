@@ -270,15 +270,16 @@ def test_a_line_longer_than_the_terminal_can_be_edited(terminal, fake_ws) -> Non
 
 
 @pytest.mark.parametrize(
-    "env,rows",
+    "env,text,rows",
     [
-        ({}, b"2"),  # the first row, 120 cells, is now two rows
-        ({"XTERM_VERSION": "XTerm(390)"}, b""),  # xterm cuts the row: one row up, or a line of the chat is lost
+        ({}, "word " * 30, b"2"),  # the first row, 120 cells, is now two rows
+        ({}, "漢" * 130, b"4"),  # two full rows, each is now two rows: cells count, not characters
+        ({"XTERM_VERSION": "XTerm(390)"}, "word " * 30, b""),  # xterm cuts the row: more would erase a chat line
     ],
-    ids=["wraps-again", "cuts"],
+    ids=["wraps-again", "wide", "cuts"],
 )
 def test_a_narrower_window_removes_the_old_line(
-    fake_ws, fake_api, one_origin, cfg_home, monkeypatch, env, rows  # noqa: F811
+    fake_ws, fake_api, one_origin, cfg_home, monkeypatch, env, text, rows  # noqa: F811
 ) -> None:
     for name in ("TMUX", "STY", "XTERM_VERSION"):
         monkeypatch.delenv(name, raising=False)
@@ -290,7 +291,6 @@ def test_a_narrower_window_removes_the_old_line(
         terminal.wait_for(b"> ")
         terminal.resize(120)
         terminal.settle(0.7)
-        text = "word " * 30
         os.write(terminal.fd, text.encode())
         terminal.settle()
         start = len(terminal.output)
@@ -307,8 +307,14 @@ def test_a_narrower_window_removes_the_old_line(
 
 
 @pytest.mark.skipif(shutil.which("tmux") is None, reason="needs tmux")
-def test_one_copy_of_the_line_after_each_resize(fake_ws, fake_api, one_origin, cfg_home) -> None:  # noqa: F811
+@pytest.mark.parametrize("word", ["word ", "wörd 漢字 "], ids=["plain", "wide"])
+def test_one_copy_of_the_line_after_each_resize(
+    fake_ws, fake_api, one_origin, cfg_home, word  # noqa: F811
+) -> None:
     """A real terminal that wraps the old rows again."""
+    version = subprocess.run(["tmux", "-V"], capture_output=True, text=True, check=True).stdout
+    if not word.isascii() and re.match(r"tmux 3\.(6|7|8$)", version):
+        pytest.skip("this tmux counts 3 cells for a wide character when it wraps a row again")
     save(one_origin, {"refreshToken": "coco_cli_RT"})
     env = {**{k: v for k, v in os.environ.items() if k != "TMUX"}, "COCO_APP_URL": one_origin, "LC_ALL": "C.UTF-8"}
 
@@ -322,7 +328,7 @@ def test_one_copy_of_the_line_after_each_resize(fake_ws, fake_api, one_origin, c
         tmux("send-keys", "/help", "Enter")  # rows above the prompt, so none of its own rows scrolls away
         _until(lambda: "before it.\n>" in tmux("capture-pane", "-p"))
         before = tmux("capture-pane", "-p", "-S", "-").rstrip(">\n").split()
-        text = "START " + "wörd 漢字 " * 24 + "END"  # more than two rows, with wide characters
+        text = "START " + word * (240 // len(word)) + "END"  # more than two rows
         tmux("send-keys", "-l", text)
         _until(lambda: "END" in tmux("capture-pane", "-p"))
         time.sleep(0.7)
