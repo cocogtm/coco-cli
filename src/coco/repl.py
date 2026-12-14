@@ -8,7 +8,7 @@ import sys
 import threading
 import urllib.parse
 
-from coco import autonomy, cards, creds, files, herdr, pending, resources, reviews, slash
+from coco import autonomy, cards, creds, filecmds, files, herdr, pending, resources, reviews, slash
 from coco.authapi import AccessToken, ApiError, ApiTimeout, AuthError, InvalidGrant
 from coco.config import Exit
 from coco.output import describe, err, notice, out
@@ -134,6 +134,7 @@ class Repl:
         self._company = ""  # comes with the account default, so only a new chat has it
         self._chosen: str | None = None  # the last /mode of this session: new chats start in it
         self.attachments: list[dict] = []
+        self._files: list[dict] = []  # what Coco made in this chat, for /download
         self._known_reviews: set[str] = set()  # counted at the start of a chat, or queued below
         self._sent_reviews: list[reviews.Review] = []  # sent by the server, asked after the turn
         self._closed_reviews: set[str] = set()  # answered: never asked or sent again
@@ -354,7 +355,7 @@ class Repl:
                     if name == "/help":
                         out(slash.help_text())
                         continue
-                    if name == "/attach":
+                    if name == "/attach" and rest != "--library":
                         self._attach(rest)
                         continue
                     if name == "/stop-run":
@@ -369,6 +370,10 @@ class Repl:
                                 runner.run(self._review_command())
                             elif name == "/mode":
                                 runner.run(self._mode_command(rest))
+                            elif name == "/attach":
+                                runner.run(self._attach_from_library())
+                            elif name == "/download":
+                                self._download(runner, rest)
                             else:  # /open and /chats
                                 runner.run(self._open_command(rest))
                         except _Stop as stop:
@@ -423,6 +428,7 @@ class Repl:
 
     async def _new_command(self) -> None:
         self.conversation_id = None
+        self._files = []
         self._started = False
         out("new conversation")
         await self._show_mode()
@@ -478,8 +484,11 @@ class Repl:
         self.conversation_id = chat_id
         self._started = True
         self.mode = None
+        self._files = filecmds.of_history(history)
         if history is not None:
             resources.show_recent(chat_id, history, _RECENT)
+            if self._files:
+                out(f"files in this chat: {len(self._files)} (save the last one: /download)")
             if isinstance(history, dict) and history.get("running") is True:
                 out("Coco still works on this chat; open it again later to see the answer.")
         self._announced = None
@@ -914,7 +923,8 @@ class Repl:
             if kind in BOOTSTRAP_CARDS and self._queue_review(frame):
                 continue
             if kind in cards.DISPLAY or kind in cards.INFO or kind == "session":
-                notice(kind, describe(frame, self._card_url(frame)))
+                command = self._add_file(frame) if kind == "artifact_ready" else ""
+                notice(kind, describe(frame, self._card_url(frame), command))
             else:
                 self._link(kind, frame)
 
@@ -929,6 +939,7 @@ class Repl:
             err("The attached files stay ready for the next message.")
         err("The next message starts a new chat, as after `/new`. To find a chat: `coco chats list`.")
         self.conversation_id = None
+        self._files = []
         self._started = False
         self._left_chat = True
 
@@ -1162,12 +1173,90 @@ class Repl:
         if value == "autonomous":
             (out if self.interactive else err)(autonomy.AUTONOMOUS)
 
+    def _add_file(self, frame: dict) -> str:
+        """Remember a file that Coco made; returns the command that saves it."""
+        row = filecmds.known(frame.get("file"))
+        if row is None:
+            return ""
+        ids = [known["fileId"] for known in self._files]
+        if row["fileId"] not in ids:  # a resumed turn can send it again
+            self._files.append(row)
+            ids.append(row["fileId"])
+        return "/download" if len(ids) == 1 else f"/download {ids.index(row['fileId']) + 1}"
+
+    async def _question(self, prompt: str) -> str | None:
+        """One question of a chat command. None after Ctrl-C or Ctrl-D: only the command stops."""
+        state = self._turn_state = cards.Turn()
+        self._cancelling = False
+        gone: list[bool] = []
+        try:
+            return (
+                await self._on_thread(lambda: self._ask(state, prompt, gone), idle=True)
+            ).strip()
+        except (cards.Abort, EOFError, KeyboardInterrupt, asyncio.CancelledError):
+            return None
+        finally:
+            gone.append(True)
+            self._report("idle")
+
+    def _download(self, runner: asyncio.Runner, which: str) -> None:
+        """`/download`. The bytes arrive on the main thread, where Ctrl-C ends the wait for them."""
+        try:
+            row = filecmds.choose(self._files, which)
+            path, exists = filecmds.target(row)
+            if exists and not self.interactive:
+                raise filecmds.in_the_way(path)
+            if exists:
+                answer = runner.run(self._question(filecmds.question(path)))
+                if (answer or "").casefold() not in filecmds.YES:
+                    err(filecmds.CANCELLED)
+                    return
+            url = runner.run(self._load(lambda: filecmds.signed_url(self.access, row)))
+            out(filecmds.save(self.access.app, url, row, path, exists))
+        except KeyboardInterrupt:
+            err(filecmds.CANCELLED)
+        except (ApiError, AuthError) as exc:
+            err(f"cannot download: {exc}")
+
+    async def _attach_from_library(self) -> None:
+        """`/attach --library`: pick a file that is in Coco, as in the file list of the web app."""
+        try:
+            rows = await self._load(lambda: filecmds.library(self.access, _LOAD_TIMEOUT))
+        except (ApiError, AuthError) as exc:
+            err(f"could not load the files: {exc}")
+            return
+        if not rows:
+            out("no CSV files in Coco yet")
+        for number, row in enumerate(rows, 1):
+            out(f"{number}. {filecmds.line(row)}")
+        picked = None
+        while rows and self.interactive and picked is None:
+            answer = await self._question("attach file number (empty cancels): ")
+            if not answer:
+                if answer is None:
+                    err("cancelled; no file was added")
+                return
+            picked = cards._index(answer, 1, len(rows))
+            if picked is None:
+                err(f"type a number from 1 to {len(rows)}")
+        if picked is not None:
+            item = filecmds.attachment(rows[picked - 1])
+            if item["fileId"] not in [queued["fileId"] for queued in self.attachments]:
+                self.attachments.append(item)
+            out(f"attached: {filecmds.queued(item)}")
+
     def _attach(self, path: str) -> None:
+        if path == "--clear":
+            names = ", ".join(filecmds.shown({"name": x["displayName"]}) for x in self.attachments)
+            out(f"removed from your next message: {names}" if names else "no file is queued")
+            self.attachments = []
+            return
         if path == "":
             if not self.attachments:
-                out("usage: /attach <file.csv> (10 MiB max). The file goes with your next message.")
+                out("usage: /attach <file.csv> (10 MiB max), or /attach --library for a file that is in Coco. "
+                    "The file goes with your next message.")
             for item in self.attachments:
-                out(f"queued: {item['displayName']} ({item['sizeBytes']} bytes)")
+                out(f"queued: {filecmds.queued(item)}")
             return
         try:
             item = files.upload(self.access.app, self.access.get(), path)
