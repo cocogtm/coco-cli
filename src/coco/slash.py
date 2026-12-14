@@ -12,6 +12,8 @@ COMMANDS = {  # name: (what can follow it, text)
     "/mode": ("[safe|ask|autonomous]", "Show or change what Coco may do without a question."),
     "/attach": ("[<file.csv>]", "Add a CSV file to your next message. Without a file: show what is added."),
     "/review": ("", "Answer the beliefs and the meta proposals that wait for you."),
+    "/credits": ("", "Show your credit balance and the billing link."),
+    "/retry": ("", "Run the failed or paused turn again, when Coco says that it is possible."),
     "/stop-run": ("", "Stop the active run of this chat."),
     "/quit": ("", "End the session."),
 }

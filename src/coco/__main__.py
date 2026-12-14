@@ -73,6 +73,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _command(sub, "logout", "Sign out and revoke the login of this computer.")
     _read_parser(sub, "whoami", "Show who is signed in: name, email and company.")
+    _read_parser(sub, "credits", "Show your credit balance and the billing link.").set_defaults(sub=None)
     open_parser = _command(sub, "open", "Open a page of the web app in the browser.")
     open_parser.add_argument(
         "page", help=f"one of: {openpage.PAGES}; or a path such as /strategies/<id>"
@@ -222,7 +223,7 @@ def main(argv: list[str] | None = None) -> int:
             return commands.whoami(app, as_json=args.json)
         if args.cmd == "open":
             return openpage.open_page(app, args.page)
-        if args.cmd in ("strategies", "tasks", "pending", "chats"):
+        if args.cmd in ("strategies", "tasks", "pending", "chats", "credits"):
             return resources.run(app, args)
         repl = Repl(app, conversation=args.conversation)
         code = repl.run()

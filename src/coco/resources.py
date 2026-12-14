@@ -8,7 +8,7 @@ import unicodedata
 import urllib.parse
 from datetime import UTC, datetime
 
-from coco import cards, creds, strategies
+from coco import cards, credits, creds, strategies
 from coco.authapi import AccessToken, ApiError, ApiTimeout, AuthError, InvalidGrant
 from coco.config import Exit
 from coco.output import clean, err, out, redact_obj, redact_text
@@ -62,6 +62,8 @@ def run(app: str, args, *, access=None) -> int:
             from coco import pending  # it uses this module
 
             return pending.run(access, args)
+        if args.cmd == "credits":
+            return credits.run(access, args.json)
         if acting:
             args.task = _find_task(access, args.ref)
         if strategy:

@@ -10,6 +10,8 @@ import re
 from websockets.asyncio.client import connect as ws_connect
 from websockets.exceptions import ConnectionClosed, InvalidHandshake, InvalidStatus
 
+from coco.output import _num
+
 _SILENT = logging.Logger("coco.ws")  # noqa: LOG001 - standalone on purpose, not in the hierarchy
 _SILENT.setLevel(logging.CRITICAL + 1)
 _SILENT.addHandler(logging.NullHandler())
@@ -180,6 +182,7 @@ class WsClient:
         self._first_close: tuple[int | None, str] | None = None
         self._pump_task: asyncio.Task | None = None
         self.early: list[dict] = []  # bootstrap cards that arrived before `session`
+        self.on_balance = None  # told at once, also while nobody reads: the balance comes after the turn
         self.gone = asyncio.Event()  # set by the reader when the socket ends, so a waiter can race it
 
     @property
@@ -263,10 +266,22 @@ class WsClient:
             except Exception as exc:  # noqa: BLE001 - the reader sees it as the end
                 item = exc
                 self._record_close(ws)
+            self._tell_balance(item)
             await self._inbox.put(item)
             if isinstance(item, Exception):
                 self.gone.set()
                 return
+
+    def _tell_balance(self, item: object) -> None:
+        if self.on_balance is None or not isinstance(item, str) or '"balance_update"' not in item:
+            return
+        try:
+            frame = json.loads(item)
+            if frame["type"] != "balance_update" or not _num(frame["balance"]):
+                return
+        except (ValueError, OverflowError, KeyError, TypeError):  # recv() reports what matters
+            return
+        asyncio.get_running_loop().call_soon(self.on_balance, frame["balance"])  # never break the reader
 
     async def recv(self) -> dict:
         if self._ws is None:
