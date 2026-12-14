@@ -182,8 +182,11 @@ def _size(value) -> str:
     return f"{value / (1024 * 1024):.1f} MB"
 
 
-def describe(frame: dict, web_url: str = "") -> str | None:
-    """One short readable line for an activity frame; None when the frame lacks its key fields."""
+def describe(frame: dict, web_url: str = "", command: str = "") -> str | None:
+    """One short readable line for an activity frame; None when the frame lacks its key fields.
+
+    `command` is what saves the file of an `artifact_ready` frame.
+    """
     kind = frame.get("type")
     get = frame.get
     if kind == "tool_start" and _text(get("toolName")):
@@ -208,6 +211,7 @@ def describe(frame: dict, web_url: str = "") -> str | None:
     if kind == "artifact_ready" and isinstance(file, dict) and _safe(file.get("displayName")):
         meta = ", ".join(x for x in (_safe(file.get("kind")), _size(file.get("sizeBytes"))) if x)
         line = f"File ready: {_safe(file['displayName'])}" + (f" ({meta})" if meta else "")
+        line += f" - save it: {command}" if command else ""
         return f"{line} - open in web: {web_url}" if web_url else line
     if kind == "onboarding_progress" and _num(get("phase")):
         line = f"Onboarding step {get('phase')}"

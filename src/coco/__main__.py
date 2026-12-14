@@ -6,7 +6,7 @@ import argparse
 import os
 import sys
 
-from coco import __version__, commands, login, openpage, resources
+from coco import __version__, commands, filecmds, login, openpage, resources
 from coco.config import ConfigError, Exit, resolve_app
 from coco.output import err
 from coco.repl import Repl
@@ -15,6 +15,7 @@ _APP = "address of the Coco app, for another server than the default"
 _STRATEGY = "id of the strategy from `coco strategies list`, or its first characters (at least 4)"
 _TASK = "ref of the task from `coco tasks list`, or the first characters of its id (at least 4)"
 _CHAT = "id of the chat, from `coco chats list`"
+_FILE = "id of the file from `coco files list`, or its first characters (at least 4)"
 
 
 def _command(parent, name: str, text: str) -> argparse.ArgumentParser:
@@ -191,6 +192,19 @@ def build_parser() -> argparse.ArgumentParser:
     chats_show.add_argument("id", help=_CHAT)
     chats_delete = _write_parser(chats, "delete", "Delete a chat.")
     chats_delete.add_argument("id", help=_CHAT)
+
+    files = _group(sub, "files", "List, download, rename and delete the files that are in Coco.")
+    _read_parser(files, "list", "List your files, newest first.")
+    files_download = _command(files, "download", "Save a file on this computer.")
+    files_rename = _write_parser(files, "rename", "Give a file a new name.")
+    files_delete = _write_parser(files, "delete", "Delete a file from your workspace. This cannot be undone.")
+    for file_parser in (files_download, files_rename, files_delete):
+        file_parser.add_argument("id", help=_FILE)
+    files_download.add_argument(
+        "-o", "--output", metavar="PATH",
+        help="the new file, or the folder for it (default: the current folder and the name in Coco)",
+    )
+    files_rename.add_argument("name", help="the new name, at most 255 characters")
     return parser
 
 
@@ -212,6 +226,8 @@ def main(argv: list[str] | None = None) -> int:
             return openpage.open_page(app, args.page)
         if args.cmd in ("strategies", "tasks", "chats"):
             return resources.run(app, args)
+        if args.cmd == "files":
+            return filecmds.run(app, args)
         repl = Repl(app, conversation=args.conversation)
         code = repl.run()
         if repl.prompt_blocked():

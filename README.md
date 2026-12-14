@@ -16,11 +16,12 @@ Upgrade: `uv tool upgrade joinco` / `pipx upgrade joinco`. Uninstall: `uv tool u
 ## Commands
 
 - `coco login [--no-browser]` / `coco logout` / `coco whoami [--json]` - browser PKCE login, revoke, identity (name, email, company)
-- `coco` - streaming chat REPL (`/help`, `/new`, `/chats`, `/open [<id>]`, `/mode [safe|ask|autonomous]`, `/attach [path]`, `/review`, `/stop-run`, `/quit`; Ctrl-C cancels a turn; global `--conversation <id>`). Approvals, choices, text questions and strategy cards, company-profile reviews and run approvals are answered in the terminal on a TTY.
+- `coco` - streaming chat REPL (`/help`, `/new`, `/chats`, `/open [<id>]`, `/mode [safe|ask|autonomous]`, `/attach [path|--library|--clear]`, `/download [number|name]`, `/review`, `/stop-run`, `/quit`; Ctrl-C cancels a turn; global `--conversation <id>`). Approvals, choices, text questions and strategy cards, company-profile reviews and run approvals are answered in the terminal on a TTY.
   - `/help` prints the chat commands, the keys and the words for Coco. It sends nothing and costs nothing.
   - A line that starts with `/` is a command and is never sent to Coco. For a typing error such as `/moed ask`, the CLI names the nearest command, or `/help`. A command that takes no text, such as `/new`, does not run when text follows it. Two exceptions are sent as a message: `/strategy`, `/research` and `/clear`, as in the web app, and a first word with a second `/` in it, such as `/Users/me/file.csv please read` or `/api/v1 gives 500`. To send other text that starts with `/`, put a word before it. Piped input follows the same rule.
   - On a terminal, the first line shows your company (as in `coco whoami`), the mode, and `type /help`. With `--conversation` it has no company.
-  - `/attach` without a file lists the files that wait for the next message, or says how to use it.
+  - `/attach <file.csv>` adds a CSV file of this computer to the next message. `/attach --library` lists the CSV files that are in Coco already; type a number to add one, or press Enter to cancel. Without a terminal it only prints the list. `/attach --clear` removes the added files. `/attach` alone lists the files that wait for the next message, or says how to use it.
+  - After `File ready`, `/download` saves the last file that Coco made in this chat in the current folder, and says where it is. `/download 2` or `/download leads.csv` saves another file of the chat. This also works after `/open`. The rules are those of `coco files download` below. Ctrl-C stops the download, not the session.
   - When an approval card cuts a long value, it says how many characters are hidden. Answer `v` to see the full text before you decide.
   - What you can answer on the other cards:
 
@@ -63,8 +64,8 @@ Upgrade: `uv tool upgrade joinco` / `pipx upgrade joinco`. Uninstall: `uv tool u
     | `\` then Enter, or Alt+Enter | Start a new line in the message. |
     | Left, Right, Home, End, Backspace, Delete | Move and correct. |
     | Up, Down | Move between the lines of a message, then through the messages and commands of this session. |
-    | Ctrl-C | End the session at `> ` and at the chat list; cancel the turn while Coco works or asks; stop `/review`. |
-    | Ctrl-D on an empty line | End the session at `> `; close the chat list; cancel the turn at a question; stop `/review`. |
+    | Ctrl-C | End the session at `> ` and at the chat list; cancel the turn while Coco works or asks; stop `/review`, `/download` and `/attach --library`. |
+    | Ctrl-D on an empty line | End the session at `> `; close the chat list; cancel the turn at a question; stop `/review`, `/download` and `/attach --library`. |
 
     A pasted text with several lines is one message, and only Enter sends it. Text that you type or paste before a question appears never answers it. The history is not saved to disk, and answers to questions are not in it. With piped input, with `TERM=dumb` or when the output goes to a file, there is no editor: each line is one message.
   - If Coco cannot find the open chat any more, the CLI says that your message was not sent, and the next message starts a new chat. A mode that you chose with `/mode` stays, and attached files stay ready.
@@ -92,6 +93,12 @@ Upgrade: `uv tool upgrade joinco` / `pipx upgrade joinco`. Uninstall: `uv tool u
   - `--repeat` takes `daily`, `weekdays`, `weekly on Tue` or `monthly on 15`, each with an optional `at 14:30` (default 09:00). The time zone is UTC, as in the web app, unless you give `--timezone Europe/Berlin`.
   - `pause`, `resume` and `delete` are for your own repeating tasks, as in the web app. `delete` also removes the schedule and the run history and cannot be undone. `execute`, `done` and `decline` are for tasks that do not repeat.
 - `coco chats list [--limit <n>] [--offset <n>] | show <id> | delete <id>`
+- `coco files list | download <id> [-o <path>] | rename <id> <name> | delete <id>`
+  - `<id>` is the id that `list` shows, or its first characters (at least 4). When several files match, the CLI lists them and changes nothing.
+  - `download` saves the file in the current folder under its name in Coco, without a path, control characters or a dot in front. `-o` gives another name or folder.
+  - An existing file is replaced only after a question. Without a terminal the CLI refuses, and `-o` gives the file another name.
+  - The file appears only when it is complete. Ctrl-C, a lost connection or a wrong size leaves no file.
+  - `delete` removes the file from your workspace and cannot be undone.
 
 `coco --help` and `coco <command> --help` explain each command and option. On a terminal, an empty list prints one line, for example `no tasks found`; in a pipe it prints nothing.
 

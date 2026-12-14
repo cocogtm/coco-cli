@@ -6,6 +6,7 @@ import json
 import threading
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from types import GeneratorType
 
 import pytest
 
@@ -57,15 +58,19 @@ class _Handler(BaseHTTPRequestHandler):
                 status, payload, extra = result
             else:
                 status, payload = result
-        data = json.dumps(payload).encode("utf-8")
+        is_file = isinstance(payload, tuple | GeneratorType)  # its parts; the length is in `extra`
+        parts = payload if is_file else (json.dumps(payload).encode("utf-8"),)
         self.send_response(status)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(data)))
+        if not is_file:
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(parts[0])))
         for key, value in extra.items():
             self.send_header(str(key), str(value))
         self.end_headers()
         try:
-            self.wfile.write(data)
+            for part in parts:
+                self.wfile.write(part)
+                self.wfile.flush()
         except (BrokenPipeError, ConnectionResetError):
             return  # the client timed out and left; that is expected
 

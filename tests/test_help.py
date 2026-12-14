@@ -21,7 +21,7 @@ from coco.config import Exit
 from coco.creds import save
 
 _COMMANDS = (
-    "/help", "/new", "/chats", "/open", "/mode", "/attach", "/review", "/stop-run", "/quit",
+    "/help", "/new", "/chats", "/open", "/mode", "/attach", "/download", "/review", "/stop-run", "/quit",
 )
 _COCO_WORDS = ("/strategy", "/research", "/clear")  # SLASH_COMMANDS in ChatInput.tsx
 _START = "mode: autonomous (account default) | type /help"
@@ -217,7 +217,7 @@ def test_help_explains_each_command(capsys) -> None:
         main(["--help"])
     assert stop.value.code == 0
     text = capsys.readouterr().out
-    for word in ("login", "logout", "whoami", "open", "strategies", "tasks", "chats"):
+    for word in ("login", "logout", "whoami", "open", "strategies", "tasks", "chats", "files"):
         assert re.search(rf"^ +{word} +[A-Z]", text, re.MULTILINE), word
     assert "/help" in text
 
