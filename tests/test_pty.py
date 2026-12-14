@@ -21,7 +21,7 @@ _DEADLINE = 15
 
 @pytest.fixture
 def one_origin(fake_ws, fake_api):
-    """One local origin for the REPL: POSTs go to the auth API, everything else to the websocket fake."""
+    """One local origin for the REPL: `/ws` goes to the websocket fake, everything else to the API."""
     loop = asyncio.new_event_loop()
     ready = threading.Event()
     state: dict = {}
@@ -38,7 +38,7 @@ def one_origin(fake_ws, fake_api):
 
     async def handle(reader, writer) -> None:
         first = await reader.read(65536)
-        target = fake_api.url if first.startswith(b"POST ") else fake_ws.url
+        target = fake_ws.url if first.startswith(b"GET /ws ") else fake_api.url
         parts = urlsplit(target)
         up_reader, up_writer = await asyncio.open_connection(parts.hostname, parts.port)
         up_writer.write(first)
@@ -129,3 +129,40 @@ def test_prompt_exits_cleanly_on_a_real_pty(fake_ws, fake_api, one_origin, cfg_h
     assert code == 0, text
     for bad in ("Traceback", "Fatal Python error", "KeyboardInterrupt", "Exception"):
         assert bad not in text, text
+
+
+def test_ctrl_c_stops_the_history_load_and_ends_the_picker(
+    fake_ws, fake_api, one_origin, cfg_home
+) -> None:
+    late = threading.Event()
+    loading = threading.Event()
+
+    def slow(_req: dict) -> tuple[int, dict]:
+        loading.set()
+        late.wait(_DEADLINE)
+        return 200, {"messages": []}
+
+    fake_api.handlers["/api/sessions/A/messages"] = slow
+    fake_api.handlers["/api/conversations"] = lambda _req: (
+        200, {"conversations": [{"session_id": "A", "preview": "First chat"}]}
+    )
+    save(one_origin, {"refreshToken": "coco_cli_RT"})
+    session = _Session(one_origin)
+    try:
+        session.wait_for(b"> ")
+        os.write(session.fd, b"/open A\n")
+        assert loading.wait(_DEADLINE)
+        os.write(session.fd, b"\x03")
+        session.wait_for(b"could not load the chat history: cancelled")
+        session.wait_for(b"mode: ")  # opened, and back at the prompt
+        os.write(session.fd, b"/chats\n")
+        session.wait_for(b"1. First chat  (age unknown)")
+        session.wait_for(b"open chat number")
+        os.write(session.fd, b"\x03")
+        code = session.finish()
+    finally:
+        late.set()
+        os.close(session.fd)
+    text = session.output.decode(errors="replace")
+    assert code == 0, text
+    assert "Traceback" not in text, text

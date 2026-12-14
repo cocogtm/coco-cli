@@ -6,6 +6,7 @@ import json
 import sys
 import unicodedata
 import urllib.parse
+from datetime import UTC, datetime
 
 from coco import creds
 from coco.authapi import AccessToken, ApiError, ApiTimeout, AuthError, InvalidGrant
@@ -78,10 +79,65 @@ def _get(access: AccessToken, args):
     if cmd == "chats" and sub == "list":
         return access.request("GET", "/api/conversations", query=_chats_query(args))
     if cmd == "chats" and sub == "show":
-        return access.request(
-            "GET", "/api/sessions/" + _quote(args.id) + "/messages", timeout=60
-        )
+        return history(access, args.id)
     raise ApiError("unknown command")
+
+
+def history(access: AccessToken, chat_id: str, timeout: float = 60):
+    return access.request("GET", "/api/sessions/" + _quote(chat_id) + "/messages", timeout=timeout)
+
+
+def show_recent(chat_id: str, payload, limit: int) -> None:
+    """The end of a chat, printed by the `coco chats show` code without tool and empty rows."""
+    rows = [
+        row
+        for row in _rows(redact_obj(payload), "messages")
+        if isinstance(row, dict) and row.get("role") in ("user", "assistant") and _filled(row)
+    ]
+    older = len(rows) - limit
+    if not rows:
+        out("no messages in this chat yet")
+    if older > 0:
+        noun = "message" if older == 1 else "messages"
+        out(f"({older} older {noun} not shown; see all: coco chats show {chat_id})")
+    _messages({"messages": rows[-limit:]})
+
+
+def _filled(row: dict) -> bool:
+    content = row.get("content")
+    return bool(content.strip() if isinstance(content, str) else content)
+
+
+def recent_chats(access: AccessToken, limit: int, timeout: float) -> list[tuple[str, str]]:
+    """(id, "title  (age)") of the chats used last, newest first."""
+    payload = access.request(
+        "GET", "/api/conversations", query={"limit": limit}, timeout=timeout
+    )
+    chats = []
+    for row in _rows(payload, "conversations")[:limit]:
+        chat_id = row.get("session_id") if isinstance(row, dict) else None
+        if isinstance(chat_id, str) and chat_id:
+            title = _cell(redact_obj(row), "preview").strip()
+            title = "(no title)" if title in ("", "-") else title
+            chats.append((chat_id, f"{title}  ({_age(row.get('last_updated'))})"))
+    return chats
+
+
+def _age(value) -> str:
+    try:
+        then = datetime.fromisoformat(value)
+    except (TypeError, ValueError):
+        return "age unknown"
+    if then.tzinfo is None:
+        then = then.replace(tzinfo=UTC)
+    minutes = int((datetime.now(UTC) - then).total_seconds() // 60)
+    if minutes < 1:
+        return "just now"
+    if minutes < 60:
+        return f"{minutes} min ago"
+    if minutes < 24 * 60:
+        return f"{minutes // 60} h ago"
+    return f"{minutes // (24 * 60)} d ago"
 
 
 def _interactive() -> bool:

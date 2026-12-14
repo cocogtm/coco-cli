@@ -8,7 +8,7 @@ import sys
 import threading
 import urllib.parse
 
-from coco import cards, creds, files, herdr
+from coco import cards, creds, files, herdr, resources
 from coco.authapi import AccessToken, ApiError, ApiTimeout, AuthError, InvalidGrant
 from coco.config import Exit
 from coco.output import describe, err, notice, out
@@ -40,6 +40,8 @@ _HEALTHY_CONNECTION = 30.0  # seconds
 _BACKOFF = (1, 2, 4)  # seconds before each retry after a 1011 `auth check unavailable`
 _SIGINT = 130
 _DRAIN = 2  # seconds to wait for a cancel to be answered
+_RECENT = 10  # messages shown when a chat is opened, and chats in the picker
+_LOAD_TIMEOUT = 15  # seconds for the history or the chat list
 
 # the server pushes these at connect, with no conversationId: never the answer to a chat
 _INTERRUPTED = "request interrupted; resend"
@@ -272,6 +274,9 @@ class Repl:
         code = Exit.OK
         with asyncio.Runner() as runner:
             try:
+                status = runner.run(self._startup_chat())
+                if status is not None:
+                    return status
                 status = runner.run(self._startup_connect())
                 if status is not None:
                     return status
@@ -311,15 +316,15 @@ class Repl:
                     if text == "/stop-run":
                         cards.stop_run(self.access.request, self.conversation_id)
                         continue
-                    if text == "/open" or text.startswith("/open "):
-                        target = text[5:].strip()
-                        if target == "":
-                            err("usage: /open <id>")
-                            continue
-                        self.conversation_id = target
-                        self._started = True
-                        self.mode = None
-                        self._set_mode("")
+                    if text in ("/chats", "/open") or text.startswith("/open "):
+                        try:
+                            runner.run(self._open_command(text.partition(" ")[2].strip()))
+                        except _Stop as stop:
+                            code = stop.code
+                            break
+                        except KeyboardInterrupt:  # at the picker, as at `> `
+                            out("")
+                            break
                         continue
                     try:
                         self._report("working")
@@ -342,6 +347,91 @@ class Repl:
                     finally:
                         self._absorb(client)
         return code
+
+    async def _load(self, fn):
+        """A blocking API read off the loop; Ctrl-C ends the wait, not the session."""
+        try:
+            return await self._on_thread(fn, idle=True)
+        except InvalidGrant:
+            raise _Stop(await self._revoked(_EXPIRED)) from None
+        except asyncio.CancelledError:
+            if self._client is not None and self._client.session_token is None:
+                await self._drop()  # a reconnect cut short leaves no half-open session behind
+            raise ApiError("cancelled") from None
+
+    async def _open_command(self, target: str) -> None:
+        """`/open <id>`; `/open` and `/chats` let the user pick the chat first."""
+        chat_id = target or await self._pick_chat()
+        if chat_id and await self._open_chat(chat_id):
+            self._set_mode("")
+
+    async def _pick_chat(self) -> str | None:
+        try:
+            chats = await self._load(
+                lambda: resources.recent_chats(self.access, _RECENT, _LOAD_TIMEOUT)
+            )
+        except (ApiError, AuthError) as exc:
+            err(f"could not load the chats: {exc}")
+            return None
+        if not chats:
+            out("no chats yet")
+            return None
+        for number, (_chat_id, line) in enumerate(chats, 1):
+            out(f"{number}. {line}")
+        if not self.interactive:
+            return None
+        while True:
+            try:
+                answer = await self._on_thread(
+                    lambda: self.read_line("open chat number (empty cancels): "), idle=True
+                )
+            except EOFError:
+                out("")
+                return None
+            if answer.strip() == "":
+                return None
+            picked = cards._index(answer.strip(), 1, len(chats))
+            if picked is not None:
+                return chats[picked - 1][0]
+            err(f"type a number from 1 to {len(chats)}")
+
+    async def _open_chat(self, chat_id: str) -> bool:
+        """Switch to a chat and print its end; False (and no switch) when the server does not know it."""
+        history = None
+        try:
+            history = await self._load(
+                lambda: resources.history(self.access, chat_id, _LOAD_TIMEOUT)
+            )
+        except (ApiError, AuthError) as exc:
+            if isinstance(exc, ApiError) and exc.status in (400, 404):  # invalid id, unknown id
+                err(f"no such chat: {chat_id}")
+                return False
+            err(f"could not load the chat history: {exc}")
+        self.conversation_id = chat_id
+        self._started = True
+        self.mode = None
+        if history is not None:
+            resources.show_recent(chat_id, history, _RECENT)
+            if isinstance(history, dict) and history.get("running") is True:
+                out("Coco still works on this chat; open it again later to see the answer.")
+        self._announced = None
+        self._announce()
+        return True
+
+    async def _startup_chat(self) -> int | None:
+        """`--conversation <id>`: an unknown id ends a script; a person gets a new chat."""
+        if not self.conversation_id:
+            return None
+        try:
+            if await self._open_chat(self.conversation_id):
+                return None
+        except _Stop as stop:
+            return stop.code
+        if not self.interactive:
+            return Exit.BACKEND
+        self.conversation_id = None
+        out("new conversation")
+        return None
 
     async def _startup_connect(self) -> int | None:
         """Best effort: keep auth exits, but let an unavailable backend wait for the first chat."""

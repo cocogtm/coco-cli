@@ -27,7 +27,7 @@ class InvalidGrant(AuthError):
 
 
 class ApiError(Exception):
-    pass
+    status: int | None = None  # the HTTP status of a failed resource request
 
 
 class ApiTimeout(ApiError):
@@ -162,7 +162,9 @@ def _post_json(
         auth_403 = err.code == 403 and (code == "invalid_grant" or not usable)
         if err.code == 401 or auth_403:
             raise AuthError(err.code) from None
-        raise ApiError(_http_error_text(err.code, code, message)) from None
+        failed = ApiError(_http_error_text(err.code, code, message))
+        failed.status = err.code if resource else None  # a failed token refresh has none
+        raise failed from None
     except TimeoutError:
         raise ApiTimeout("request timed out") from None
     except urllib.error.URLError as exc:
