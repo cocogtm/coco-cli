@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
-import json
 import math
 from dataclasses import dataclass
 
-from coco import autonomy
+from coco import autonomy, resources
 from coco.authapi import AccessToken, ApiError
 from coco.config import Exit
-from coco.output import _num, out, redact_obj
+from coco.output import _num, out
 
 WARN, CRITICAL = 100, 25
 UNAVAILABLE = "Credit balance is unavailable right now"
@@ -49,13 +48,16 @@ def show(app: str, balance: float) -> None:
     out(warning(app, balance) if level(balance) else billing(app))
 
 
-def run(access: AccessToken, as_json: bool) -> int:
-    data = lookup(access)
-    if as_json:
-        out(json.dumps(redact_obj(data), sort_keys=True, indent=2), redacted=True)
-    else:
-        show(access.app, data["balance"])
-    return Exit.OK
+def run(app: str, as_json: bool) -> int:
+    def work(access: AccessToken) -> int:
+        data = lookup(access)
+        if as_json:
+            resources.print_json(data)
+        else:
+            show(app, data["balance"])
+        return Exit.OK
+
+    return resources.guarded(app, work)
 
 
 @dataclass(frozen=True)

@@ -57,12 +57,23 @@ def _api(call, *args) -> dict:
         raise AttachError(text) from None
 
 
-def _put(app: str, url: str, data: bytes) -> None:
+def signed_address(app: str, url: object) -> tuple[str, str]:
+    """(full address, host). ValueError when it is not https (http: only a local test server)."""
+    url = url if isinstance(url, str) else ""
     if url.startswith("/"):
         url = app.rstrip("/") + url
     parts = urllib.parse.urlsplit(url)
-    if parts.scheme != "https" and not (parts.scheme == "http" and parts.hostname in _LOCAL_HOSTS):
-        raise AttachError("upload URL is not https")
+    local = parts.scheme == "http" and parts.hostname in _LOCAL_HOSTS
+    if not parts.hostname or not (parts.scheme == "https" or local):
+        raise ValueError("not https")
+    return url, parts.hostname
+
+
+def _put(app: str, url: str, data: bytes) -> None:
+    try:
+        url, host = signed_address(app, url)
+    except ValueError:
+        raise AttachError("upload URL is not https") from None
     # signed URL: never send our bearer token to it
     request = urllib.request.Request(
         url, data=data, headers={"Content-Type": "text/csv"}, method="PUT"
@@ -71,7 +82,7 @@ def _put(app: str, url: str, data: bytes) -> None:
         with authapi._OPENER.open(request, timeout=60):
             return
     except (urllib.error.URLError, OSError, http.client.HTTPException):
-        raise AttachError(f"upload to {parts.hostname} failed") from None
+        raise AttachError(f"upload to {host} failed") from None
 
 
 def upload(app: str, token: str, path: str) -> dict:

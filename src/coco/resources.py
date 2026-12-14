@@ -8,7 +8,7 @@ import unicodedata
 import urllib.parse
 from datetime import UTC, datetime
 
-from coco import cards, credits, creds, strategies
+from coco import cards, creds, strategies
 from coco.authapi import AccessToken, ApiError, ApiTimeout, AuthError, InvalidGrant
 from coco.config import Exit
 from coco.output import clean, err, out, redact_obj, redact_text
@@ -43,7 +43,8 @@ _TASK_ACTIONS = {  # question, result, (method, path after the ref, body)
 }
 
 
-def run(app: str, args, *, access=None) -> int:
+def guarded(app: str, work, *, access=None) -> int:
+    """Run `work(access)` with the stored login; a failed request gives a sentence and an exit code."""
     if access is None:
         entry = creds.load(app)
         refresh = None if not isinstance(entry, dict) else entry.get("refreshToken")
@@ -51,39 +52,8 @@ def run(app: str, args, *, access=None) -> int:
             err("not signed in")
             return Exit.AUTH
         access = AccessToken(app, refresh)
-    acting = args.cmd == "tasks" and args.sub in _TASK_ACTIONS
-    strategy = args.cmd == "strategies" and hasattr(args, "id")
-    changing = strategy and strategies.writes(args)
-    writing = acting or changing or (args.cmd, args.sub) in _WRITES
-    if args.cmd == "tasks" and hasattr(args, "ref"):
-        args.ref = args.ref.strip().lower()
     try:
-        if args.cmd == "pending":
-            from coco import pending  # it uses this module
-
-            return pending.run(access, args)
-        if args.cmd == "credits":
-            return credits.run(access, args.json)
-        if acting:
-            args.task = _find_task(access, args.ref)
-        if strategy:
-            args.strategy = _find_strategy(access, args.id.strip())
-        refusal = _not_offered(args) if acting else None
-        if changing:
-            refusal = strategies.refusal(args, _named(args.strategy), _interactive())
-        if refusal is not None:
-            err(refusal)
-            return Exit.BACKEND
-        if changing and strategies.unchanged(args):
-            err("The schedule is already like this; nothing was changed.")
-            writing = False
-        if writing:
-            stopped = _confirm(args)
-            if stopped is not None:
-                return stopped
-        if changing and args.sub == "run" and strategies.draft(args.strategy):
-            _check_draft(access, args.strategy)
-        payload = _mutate(access, args) if writing else _get(access, args)
+        return work(access)
     except AuthError as exc:
         err(_EXPIRED)  # first: a store that cannot be rewritten must not hide the way out
         if isinstance(exc, InvalidGrant):  # refresh token dead: drop it, never a newer login
@@ -100,14 +70,54 @@ def run(app: str, args, *, access=None) -> int:
         if exc.code == "invalid_schedule":
             err(_REPEAT)
         return Exit.BACKEND
-    payload = redact_obj(payload)
+
+
+def run(app: str, args, *, access=None) -> int:
+    return guarded(app, lambda access: _run(access, args), access=access)
+
+
+def _run(access: AccessToken, args) -> int:
+    if args.cmd == "pending":
+        from coco import pending  # it uses this module
+
+        return pending.run(access, args)
+    acting = args.cmd == "tasks" and args.sub in _TASK_ACTIONS
+    strategy = args.cmd == "strategies" and hasattr(args, "id")
+    changing = strategy and strategies.writes(args)
+    writing = acting or changing or (args.cmd, args.sub) in _WRITES
+    if args.cmd == "tasks" and hasattr(args, "ref"):
+        args.ref = args.ref.strip().lower()
+    if acting:
+        args.task = _find_task(access, args.ref)
+    if strategy:
+        args.strategy = _find_strategy(access, args.id.strip())
+    refusal = _not_offered(args) if acting else None
+    if changing:
+        refusal = strategies.refusal(args, _named(args.strategy), _interactive())
+    if refusal is not None:
+        err(refusal)
+        return Exit.BACKEND
+    if changing and strategies.unchanged(args):
+        err("The schedule is already like this; nothing was changed.")
+        writing = False
+    if writing:
+        stopped = _confirm(args)
+        if stopped is not None:
+            return stopped
+    if changing and args.sub == "run" and strategies.draft(args.strategy):
+        _check_draft(access, args.strategy)
+    payload = redact_obj(_mutate(access, args) if writing else _get(access, args))
     if getattr(args, "json", False):
-        out(json.dumps(payload, sort_keys=True, indent=2), redacted=True)
+        print_json(payload)
     elif writing:
         _wrote(args, payload)
     else:
         _human(args, payload)
     return Exit.OK
+
+
+def print_json(payload) -> None:
+    out(json.dumps(redact_obj(payload), sort_keys=True, indent=2), redacted=True)
 
 
 def _get(access: AccessToken, args):
@@ -294,10 +304,16 @@ def _confirm(args) -> int | None:
     if getattr(args, "repeat", None) is not None:
         cost = "estimated cost: one full agent turn each run"
         err(f"repeats: {args.repeat} (time zone: {args.timezone}); {cost}")
-    if getattr(args, "yes", False) and not _interactive():
+    return confirm(_prompt(args), getattr(args, "yes", False))
+
+
+def confirm(prompt: str, yes: bool) -> int | None:
+    """Ask before a write. None: go on; else the exit code."""
+    if yes and not _interactive():
         err(_YES)
         return None
-    sys.stderr.write(redact_text(_prompt(args)))
+    prompt = "".join(" " if unicodedata.category(ch) == "Cc" else ch for ch in prompt)
+    sys.stderr.write(redact_text(prompt))
     sys.stderr.flush()
     try:
         answer = input()
@@ -321,8 +337,7 @@ def _prompt(args) -> str:
         action, target = "create task", f"'{args.title}'"
     else:
         action, target = "delete chat", args.id
-    text = f"{action} {target}? [y/N] "
-    return "".join(" " if unicodedata.category(ch) == "Cc" else ch for ch in text)
+    return f"{action} {target}? [y/N] "
 
 
 def _task_text(args, index: int) -> str:

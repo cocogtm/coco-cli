@@ -74,9 +74,8 @@ _PROVIDER = ("provider_display_name", "providerDisplayName", "display_name", "di
              "provider_name", "providerName", "provider")
 _ARGUMENTS = ("arguments_preview", "argumentsPreview", "arguments", "args")
 INTERACTIVE_ONLY = frozenset({"scrape_confirm", "run_approval_needed"})  # no TTY: link, no answer
-_REPL_COMMANDS = frozenset(
-    {"/help", "/new", "/open", "/mode", "/attach", "/stop-run", "/review", "/credits", "/retry"}
-)
+_REPL_COMMANDS = frozenset({"/help", "/new", "/chats", "/open", "/mode", "/attach", "/download",
+                            "/review", "/credits", "/retry", "/stop-run", "/quit"})
 _PROFILE_TEXT = ("company", "oneLiner", "stage", "hq", "size", "icpGuess")
 
 
