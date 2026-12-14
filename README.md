@@ -16,7 +16,7 @@ Upgrade: `uv tool upgrade joinco` / `pipx upgrade joinco`. Uninstall: `uv tool u
 ## Commands
 
 - `coco login [--no-browser]` / `coco logout` / `coco whoami [--json]` - browser PKCE login, revoke, identity (name, email, company)
-- `coco` - streaming chat REPL (`/help`, `/new`, `/chats`, `/open [<id>]`, `/mode [safe|ask|autonomous]`, `/attach [path|--library|--clear]`, `/download [number|name]`, `/review`, `/credits`, `/retry`, `/stop-run`, `/quit`; Ctrl-C cancels a turn; global `--conversation <id>`). Approvals, choices, text questions and strategy cards, company-profile reviews and run approvals are answered in the terminal on a TTY.
+- `coco` - streaming chat REPL (`/help`, `/new`, `/chats`, `/open [<id>]`, `/mode [safe|ask|autonomous]`, `/model [<name or id>]`, `/attach [path|--library|--clear]`, `/download [number|name]`, `/review`, `/credits`, `/retry`, `/stop-run`, `/quit`; Ctrl-C cancels a turn; global `--conversation <id>`, `--model <name>`, `--strategy <id>`). Approvals, choices, text questions and strategy cards, company-profile reviews and run approvals are answered in the terminal on a TTY.
   - `/help` prints the chat commands, the keys and the words for Coco. It sends nothing and costs nothing.
   - A line that starts with `/` is a command and is never sent to Coco. For a typing error such as `/moed ask`, the CLI names the nearest command, or `/help`. A command that takes no text, such as `/new`, does not run when text follows it. Two exceptions are sent as a message: `/strategy`, `/research` and `/clear`, as in the web app, and a first word with a second `/` in it, such as `/Users/me/file.csv please read` or `/api/v1 gives 500`. To send other text that starts with `/`, put a word before it. Piped input follows the same rule.
   - On a terminal, the first line shows your company (as in `coco whoami`), the mode, and `type /help`. With `--conversation` it has no company.
@@ -56,6 +56,11 @@ Upgrade: `uv tool upgrade joinco` / `pipx upgrade joinco`. Uninstall: `uv tool u
     | `autonomous` | CRM updates, lists, notes and drafts run without asking; sending or launching outreach still asks. |
 
     `/mode <value>` saves the mode for the open chat at once. A new chat gets it with its first message, and `/new` keeps it. `/open` uses the mode of the opened chat. In Safe and Ask, each message also saves the shown mode for its chat, so a change of the account default does not make that chat less strict. If the server does not answer, the CLI shows `mode: unknown` and the reason; the chat still works in the mode that the server has. Without a terminal, the mode goes to stderr.
+  - `/model` lists the models with the names, groups and order of the web app, and marks the active one with `*`. A locked model shows the reason of the server. `/model <name or id>` sets a model for your next messages, in any letter case; `coco --model <name or id>` does this at the start.
+    - Without a choice the CLI sends no model, as the web app: Coco uses the model saved with the chat, or your default. `/new` keeps your choice. `/open` drops it, and the opened chat uses its own saved model.
+    - An unknown or locked model changes nothing. If the server refuses the model of a message, the CLI says that the message was not sent, goes back to the model before it, and does not send the message again by itself.
+    - Without a terminal, a wrong `--model` or a refused model ends the run with code 1, so that no message goes to another model.
+  - `coco --strategy <id>` starts a chat about one strategy; `<id>` can be its first characters (at least 4). The start line names the strategy, and each message of the chat carries it. An unknown or archived strategy, or one of another user, gives an error and no chat. `/new` and `/open` drop the strategy. With `--conversation <id>` you continue an existing chat about the strategy.
   - Keys on a terminal:
 
     | Key | What it does |
@@ -70,7 +75,7 @@ Upgrade: `uv tool upgrade joinco` / `pipx upgrade joinco`. Uninstall: `uv tool u
     A pasted text with several lines is one message, and only Enter sends it. Text that you type or paste before a question appears never answers it. The history is not saved to disk, and answers to questions are not in it. With piped input, with `TERM=dumb` or when the output goes to a file, there is no editor: each line is one message.
   - If Coco cannot find the open chat any more, the CLI says that your message was not sent, and the next message starts a new chat. A mode that you chose with `/mode` stays, and attached files stay ready.
   - `/credits` shows your balance and the billing link. Below 100 and below 25 credits the CLI prints one warning line at the start of a chat, and after a turn that crosses a limit.
-  - `/retry` runs a failed or paused turn again, with the same text, files and mode, and not as a second message. The CLI names `/retry` only when the server allows it. A new message, `/new`, `/open` or a new connection ends this. A turn that already changed something cannot be retried. A turn that stopped because of low credits continues only when your balance is high enough; the CLI checks this. Without a terminal, nothing is retried by itself.
+  - `/retry` runs a failed or paused turn again, with the same text, files, mode, model and strategy, and not as a second message. The CLI names `/retry` only when the server allows it. A new message, `/new`, `/open` or a new connection ends this. A turn that already changed something cannot be retried. A turn that stopped because of low credits continues only when your balance is high enough; the CLI checks this. Without a terminal, nothing is retried by itself.
   - A tool line starts with `ok`, `failed`, `not run` (with the reason), `waiting` (for your approval) or `unclear` (the result is not readable).
   - An unknown id gives `no such chat` and the current chat stays open. `coco --conversation <unknown id>` starts a new chat on a terminal and exits with code 1 without one.
 - `coco credits [--json]` - credit balance and billing link; `--json` also has the last 10 transactions
@@ -120,7 +125,7 @@ Upgrade: `uv tool upgrade joinco` / `pipx upgrade joinco`. Uninstall: `uv tool u
 
 `coco --help` and `coco <command> --help` explain each command and option. On a terminal, an empty list prints one line, for example `no tasks found`; in a pipe it prints nothing.
 
-Read commands take `--json`; write commands prompt for confirmation; `--yes` skips the prompt only when stdin is not a terminal (on a terminal it always prompts), and never for `coco pending` or for `run` on a draft. Global flags: `--app <url>`, `--conversation <id>`.
+Read commands take `--json`; write commands prompt for confirmation; `--yes` skips the prompt only when stdin is not a terminal (on a terminal it always prompts), and never for `coco pending` or for `run` on a draft. Global flags: `--app <url>`, `--conversation <id>`, `--model <name>`, `--strategy <id>`.
 
 Credentials live in `~/.config/coco/credentials.json` (mode 0600); the access token is held in memory only.
 
