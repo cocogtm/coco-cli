@@ -10,7 +10,9 @@ from coco import authapi, resources
 from coco.__main__ import main
 from coco.creds import save
 
-PAUSE = "/api/strategies/S1/pause"
+S1 = "1a2b3c4d-0000-4000-8000-0000000000aa"
+STRATEGY = "/api/strategies/" + S1
+PAUSE = STRATEGY + "/pause"
 
 
 def _sign_in(app: str) -> None:
@@ -30,11 +32,14 @@ def test_tty_prompts_even_with_yes(fake_api, cfg_home, capsys, monkeypatch) -> N
     monkeypatch.setattr(sys.stdin, "isatty", lambda: True, raising=False)
     monkeypatch.setattr("builtins.input", lambda _p="": "n")
     fake_api.handlers[PAUSE] = lambda _r: (200, {})
-    code = main(["strategies", "pause", "S1", "--yes", "--app", app])
+    fake_api.handlers[STRATEGY] = lambda _r: (
+        200, {"id": S1, "name": "Alpha", "status": "monitored"}
+    )
+    code = main(["strategies", "pause", S1, "--yes", "--app", app])
     captured = capsys.readouterr()
     assert code == 0
     assert _hits(fake_api, PAUSE) == []
-    assert "pause strategy S1? [y/N]" in captured.err
+    assert "pause strategy 'Alpha'? [y/N]" in captured.err
     assert "cancelled" in captured.err
     assert "pause strategy" not in captured.out
 
@@ -42,7 +47,7 @@ def test_tty_prompts_even_with_yes(fake_api, cfg_home, capsys, monkeypatch) -> N
 def test_abbreviated_yes_is_rejected(fake_api, cfg_home, capsys) -> None:
     _sign_in(fake_api.url)
     with pytest.raises(SystemExit) as exc:
-        main(["strategies", "pause", "S1", "--y", "--app", fake_api.url])
+        main(["strategies", "pause", S1, "--y", "--app", fake_api.url])
     assert exc.value.code == 2
     assert _hits(fake_api, PAUSE) == []
     with pytest.raises(SystemExit):
@@ -98,11 +103,11 @@ def test_json_redacts_nested_keys_and_authorization_text(
 def test_human_show_redacts_nested(fake_api, cfg_home, capsys) -> None:
     app = fake_api.url
     _sign_in(app)
-    fake_api.handlers["/api/strategies/S1"] = lambda _r: (
+    fake_api.handlers[STRATEGY] = lambda _r: (
         200,
-        {"id": "S1", "cfg": {"apiKey": "sk-secret"}, "note": "coco.token.abc123"},
+        {"id": S1, "config": {"inputs": {"apiKey": "sk-secret"}, "note": "coco.token.abc123"}},
     )
-    assert main(["strategies", "show", "S1", "--app", app]) == 0
+    assert main(["strategies", "show", S1, "--full", "--app", app]) == 0
     out = capsys.readouterr().out
     assert "sk-secret" not in out
     assert "abc123" not in out
@@ -196,11 +201,11 @@ def test_incomplete_read_and_bad_utf8_are_fixed_errors(fake_api, cfg_home, capsy
 def test_human_show_keeps_fields_after_authorization_string(fake_api, cfg_home, capsys) -> None:
     app = fake_api.url
     _sign_in(app)
-    fake_api.handlers["/api/strategies/S1"] = lambda _r: (
+    fake_api.handlers[STRATEGY] = lambda _r: (
         200,
-        {"id": "T1", "meta": {"note": "Authorization: Bearer x", "after": "KEEPME"}},
+        {"id": S1, "config": {"meta": {"note": "Authorization: Bearer x", "after": "KEEPME"}}},
     )
-    assert main(["strategies", "show", "S1", "--app", app]) == 0
+    assert main(["strategies", "show", S1, "--full", "--app", app]) == 0
     text = capsys.readouterr().out
     assert "KEEPME" in text
     assert "Bearer x" not in text

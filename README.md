@@ -71,7 +71,22 @@ Upgrade: `uv tool upgrade joinco` / `pipx upgrade joinco`. Uninstall: `uv tool u
   - A tool line starts with `ok`, `failed`, `not run` (with the reason), `waiting` (for your approval) or `unclear` (the result is not readable).
   - An unknown id gives `no such chat` and the current chat stays open. `coco --conversation <unknown id>` starts a new chat on a terminal and exits with code 1 without one.
 - `coco open <page>` - open a Coco page in the browser (same-origin app paths only): `coco`, `chats`, `tasks`, `runs`, `dashboard`, `assets`, `insights`, `strategies`, `skills`, `integrations`, `account`, `marketplace`, `members`, `relationships`, `notifications`, or a path such as `/strategies/<id>`. An unknown page lists these names.
-- `coco strategies list [--status <status>] [--include-archived] | show <id> | pause <id> [--reason <text>] [--note <text>] | resume <id> [--note <text>] | run <id>`
+- `coco strategies list [--status <status>] [--include-archived] | show <id> [--full] | runs <id> [--limit <n>] [--offset <n>] | versions <id> | run <id> | pause <id> [--reason <text>] [--note <text>] | resume <id> [--note <text>] | stop <id> | schedule <id> [--cron <expression>] [--scheduled-actions on|off] | rename <id> <name> | duplicate <id> | archive <id> | unarchive <id> | restore <id> <version>`
+  - `<id>` is the id that `list` shows, or its first characters (at least 4). When several strategies match, the CLI lists them and changes nothing.
+  - Each command that changes something names the strategy in its question. The CLI offers the same actions for a status as the web app:
+
+    | Status | Commands |
+    |---|---|
+    | `pending_approval` (a draft) | `run`, `restore` |
+    | `monitored` | `run`, `pause`, `stop`, `schedule` |
+    | `paused` | `resume`, `stop` |
+    | each status | `rename`, `duplicate`, `archive` |
+    | archived | only `unarchive` and `duplicate` |
+
+  - `run` on a draft also approves the draft, and the question says so. The CLI approves a draft only after this question in a terminal: without a terminal it refuses, also with `--yes`.
+  - `stop` cannot be undone. `archive` stops the scheduled runs until you `unarchive` the strategy.
+  - `show` prints the plan as on the strategy card of the chat. It says what is cut or not shown; `--full` prints each field.
+  - `schedule <id>` shows the schedule. `--cron '0 9 * * 1-5'` changes it; the time zone stays the same. `--scheduled-actions on` lets scheduled runs take the steps that the policy permits; `off` only monitors. If the strategy changed in the meantime, nothing is saved and the CLI says so.
 - `coco tasks list [--board-status <s>]... [--source <s>]... [--owner <o>] [--urgency <u>] [--query <text>] [--scheduled] | show <ref> | create <title> [--description <text>] [--urgency <u>] [--due <date>] [--impact <0-100>] [--effort S|M|L|XL] [--repeat <when>] [--timezone <zone>] | execute <ref> | done <ref> | decline <ref> | owner <ref> coco|user | pause <ref> | resume <ref> | delete <ref>`
   - `<ref>` is the ref that `list` shows, or the first characters of its id (at least 4). When several tasks match, the CLI lists them and changes nothing.
   - `--repeat` takes `daily`, `weekdays`, `weekly on Tue` or `monthly on 15`, each with an optional `at 14:30` (default 09:00). The time zone is UTC, as in the web app, unless you give `--timezone Europe/Berlin`.

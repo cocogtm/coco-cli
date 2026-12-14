@@ -12,7 +12,7 @@ from coco.output import err
 from coco.repl import Repl
 
 _APP = "address of the Coco app, for another server than the default"
-_STRATEGY = "id of the strategy, from `coco strategies list`"
+_STRATEGY = "id of the strategy from `coco strategies list`, or its first characters (at least 4)"
 _TASK = "ref of the task from `coco tasks list`, or the first characters of its id (at least 4)"
 _CHAT = "id of the chat, from `coco chats list`"
 
@@ -44,6 +44,13 @@ def _write_parser(parent, name: str, text: str) -> argparse.ArgumentParser:
     return parser
 
 
+def _version(text: str) -> int:
+    digits = text.strip().lower().removeprefix("v")
+    if not digits.isdecimal():
+        raise argparse.ArgumentTypeError("type a number from `coco strategies versions`")
+    return int(digits)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="coco",
@@ -70,14 +77,17 @@ def build_parser() -> argparse.ArgumentParser:
         "page", help=f"one of: {openpage.PAGES}; or a path such as /strategies/<id>"
     )
 
-    strategies = _group(sub, "strategies", "List, show, pause, resume and run strategies.")
+    strategies = _group(sub, "strategies", "List, show, run and change strategies.")
     strategies_list = _read_parser(strategies, "list", "List your strategies.")
-    strategies_list.add_argument("--status", help="only this status, for example active")
+    strategies_list.add_argument("--status", help="only this status, for example monitored or pending_approval")
     strategies_list.add_argument(
         "--include-archived", action="store_true", help="also the archived strategies"
     )
-    strategies_show = _read_parser(strategies, "show", "Show one strategy.")
+    strategies_show = _read_parser(strategies, "show", "Show the plan of one strategy.")
     strategies_show.add_argument("id", help=_STRATEGY)
+    strategies_show.add_argument(
+        "--full", action="store_true", help="each field of the plan, and no cut"
+    )
     strategies_pause = _write_parser(strategies, "pause", "Pause a strategy.")
     strategies_pause.add_argument("id", help=_STRATEGY)
     strategies_pause.add_argument("--reason", help="why, saved with the pause")
@@ -85,8 +95,46 @@ def build_parser() -> argparse.ArgumentParser:
     strategies_resume = _write_parser(strategies, "resume", "Resume a paused strategy.")
     strategies_resume.add_argument("id", help=_STRATEGY)
     strategies_resume.add_argument("--note", help="a note, saved with the change")
-    strategies_run = _write_parser(strategies, "run", "Run a strategy now.")
-    strategies_run.add_argument("id", help=_STRATEGY)
+    for name, text in (
+        ("run", "Run a strategy now. On a draft this also approves the draft; only in a terminal."),
+        ("stop", "Stop a strategy. This cannot be undone."),
+        ("rename", "Give a strategy a new name."),
+        ("duplicate", "Copy a strategy as a draft."),
+        ("archive", "Archive a strategy. Its scheduled runs stop until you unarchive it."),
+        ("unarchive", "Bring an archived strategy back, with its schedule."),
+    ):
+        strategy_parser = _write_parser(strategies, name, text)
+        strategy_parser.add_argument("id", help=_STRATEGY)
+        if name == "rename":
+            strategy_parser.add_argument("name", help="the new name, at most 200 characters")
+    strategies_schedule = _write_parser(
+        strategies, "schedule", "Show the schedule of a strategy, or change it with an option."
+    )
+    strategies_schedule.add_argument("id", help=_STRATEGY)
+    strategies_schedule.add_argument(
+        "--cron", metavar="EXPRESSION",
+        help="the new schedule: '0 9 * * 1-5' is weekdays at 09:00, '0 9 * * *' is every day, "
+        "'0 9 * * 1' is Mondays",
+    )
+    strategies_schedule.add_argument(
+        "--scheduled-actions", dest="actions", choices=("on", "off"),
+        help="on: a scheduled run may take the steps that the policy permits; off: it only monitors",
+    )
+    strategies_runs = _read_parser(strategies, "runs", "List the runs of a strategy, newest first.")
+    strategies_runs.add_argument("id", help=_STRATEGY)
+    strategies_runs.add_argument("--limit", type=int, help="how many, at most 100 (default 50)")
+    strategies_runs.add_argument("--offset", type=int, help="how many of the newest runs to leave out")
+    strategies_versions = _read_parser(
+        strategies, "versions", "List the saved versions of a strategy, newest first."
+    )
+    strategies_versions.add_argument("id", help=_STRATEGY)
+    strategies_restore = _write_parser(
+        strategies, "restore", "Put a saved version back, while the strategy is pending approval."
+    )
+    strategies_restore.add_argument("id", help=_STRATEGY)
+    strategies_restore.add_argument(
+        "version", type=_version, help="number of the version, from `coco strategies versions`"
+    )
 
     tasks = _group(sub, "tasks", "List, show, create and change tasks.")
     tasks_list = _read_parser(tasks, "list", "List your tasks.")

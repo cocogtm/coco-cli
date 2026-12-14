@@ -105,7 +105,7 @@ def test_tasks_list_repeats_params_and_prints_one_line_each(fake_api, cfg_home, 
 def test_strategies_show_encodes_id_and_keeps_404_detail(fake_api, cfg_home, capsys) -> None:
     app = fake_api.url
     _sign_in(app)
-    ident = "a/b?x"
+    ident = "a/b?x" + "0" * 27  # as long as a full id
     encoded = quote(ident, safe="")
     bodies = [
         (404, {"detail": "not_found"}),
@@ -123,7 +123,7 @@ def test_strategies_show_encodes_id_and_keeps_404_detail(fake_api, cfg_home, cap
     second_out = capsys.readouterr()
     paths = [row["path"] for row in _hits(fake_api, f"/api/strategies/{encoded}")]
 
-    assert encoded == "a%2Fb%3Fx"
+    assert encoded.startswith("a%2Fb%3Fx0")
     assert paths == [f"/api/strategies/{encoded}", f"/api/strategies/{encoded}"]
     assert first == 1
     assert first_out.out == ""
