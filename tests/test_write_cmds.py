@@ -8,6 +8,8 @@ from coco.creds import save
 
 REFRESH = "coco_cli_refreshsecret"
 TODO = "todo:1a2b3c4d-0000-4000-8000-000000000001"
+S1 = "1a2b3c4d-0000-4000-8000-0000000000aa"
+STRATEGY = "/api/strategies/" + S1
 TASK = "/api/tasks/by-ref/" + quote(TODO, safe="")
 ACCESS = "jwt2"
 
@@ -22,6 +24,10 @@ def _sign_in(app: str) -> None:
             "createdAt": "2026-01-01T00:00:00Z",
         },
     )
+
+
+def _strategy(status: str = "monitored", ident: str = S1):
+    return lambda _req: (200, {"id": ident, "name": "Alpha", "status": status})
 
 
 def _hits(fake_api, path: str) -> list[dict]:
@@ -44,11 +50,12 @@ def test_decline_sends_nothing_and_accept_posts_pause(
         return next(answers)
 
     monkeypatch.setattr("builtins.input", answer)
-    fake_api.handlers["/api/strategies/S1/pause"] = lambda _req: (200, {"ok": True})
+    fake_api.handlers[STRATEGY] = _strategy()
+    fake_api.handlers[STRATEGY + "/pause"] = lambda _req: (200, {"ok": True})
     fake_api.handlers[TASK] = lambda _req: (200, {"task": {"ref": TODO, "title": "Ship"}})
 
     declined = [
-        (["strategies", "pause", "S1", "--app", app], "/api/strategies/S1/pause"),
+        (["strategies", "pause", S1, "--app", app], STRATEGY + "/pause"),
         (["tasks", "create", "Title", "--app", app], "/api/tasks"),
         (["tasks", "execute", TODO, "--app", app], TASK + "/execute"),
         (["chats", "delete", "C1", "--app", app], "/api/conversations/C1"),
@@ -63,20 +70,20 @@ def test_decline_sends_nothing_and_accept_posts_pause(
 
     for text, prompt in zip(
         seen,
-        ["pause strategy S1", "create task 'Title'", "execute task 'Ship'", "delete chat C1"],
+        ["pause strategy 'Alpha'", "create task 'Title'", "execute task 'Ship'", "delete chat C1"],
     ):
         assert f"{prompt}? [y/N]" in text
 
-    code = main(["strategies", "pause", "S1", "--reason", "r", "--note", "n", "--app", app])
+    code = main(["strategies", "pause", S1, "--reason", "r", "--note", "n", "--app", app])
     captured = capsys.readouterr()
-    hits = _hits(fake_api, "/api/strategies/S1/pause")
+    hits = _hits(fake_api, STRATEGY + "/pause")
 
     assert code == 0
     assert len(hits) == 1
     assert hits[0]["method"] == "POST"
     assert hits[0]["body"] == {"reason": "r", "note": "n"}
     assert "paused" in captured.out
-    assert "pause strategy S1? [y/N]" in captured.err
+    assert "pause strategy 'Alpha'? [y/N]" in captured.err
     assert cfg_home.is_dir()
 
 
@@ -86,7 +93,8 @@ def test_yes_skips_prompt_for_run_execute_and_delete(
     app = fake_api.url
     _sign_in(app)
     monkeypatch.setattr("builtins.input", _forbid_input)
-    fake_api.handlers["/api/strategies/S1/run-now"] = lambda _req: (200, {"ok": True})
+    fake_api.handlers[STRATEGY] = _strategy()
+    fake_api.handlers[STRATEGY + "/run-now"] = lambda _req: (200, {"ok": True})
     fake_api.handlers[TASK] = lambda _req: (200, {"task": {"ref": TODO, "title": "Ship"}})
     fake_api.handlers[TASK + "/execute"] = lambda _req: (
         200,
@@ -94,21 +102,21 @@ def test_yes_skips_prompt_for_run_execute_and_delete(
     )
     fake_api.handlers["/api/conversations/C1"] = lambda _req: (200, {"deleted": True})
 
-    run_code = main(["strategies", "run", "S1", "--yes", "--app", app])
+    run_code = main(["strategies", "run", S1, "--yes", "--app", app])
     run_out = capsys.readouterr()
     exec_code = main(["tasks", "execute", TODO, "--yes", "--app", app])
     exec_out = capsys.readouterr()
     del_code = main(["chats", "delete", "C1", "--yes", "--app", app])
     del_out = capsys.readouterr()
 
-    run_hits = _hits(fake_api, "/api/strategies/S1/run-now")
+    run_hits = _hits(fake_api, STRATEGY + "/run-now")
     exec_hits = _hits(fake_api, TASK + "/execute")
     del_hits = _hits(fake_api, "/api/conversations/C1")
 
     assert run_code == 0
     assert len(run_hits) == 1
     assert run_hits[0]["method"] == "POST"
-    assert run_hits[0]["path"] == "/api/strategies/S1/run-now"
+    assert run_hits[0]["path"] == STRATEGY + "/run-now"
     assert run_hits[0]["body"] == {}
     assert "--yes" in run_out.err
 
@@ -180,9 +188,10 @@ def test_write_retries_once_after_401(fake_api, cfg_home, capsys, monkeypatch) -
         statuses.append(200)
         return 200, {"ok": True}
 
-    path = "/api/strategies/S1/pause"
+    path = STRATEGY + "/pause"
+    fake_api.handlers[STRATEGY] = _strategy()
     fake_api.handlers[path] = flaky
-    code = main(["strategies", "pause", "S1", "--yes", "--app", app])
+    code = main(["strategies", "pause", S1, "--yes", "--app", app])
     captured = capsys.readouterr()
     paths = [row["path"] for row in fake_api.requests]
     pause_at = [index for index, item in enumerate(paths) if item == path]
@@ -253,21 +262,22 @@ def test_resume_encodes_id_and_posts_note(fake_api, cfg_home, capsys, monkeypatc
         return "Yes"
 
     monkeypatch.setattr("builtins.input", answer)
-    ident = "a/b"
+    ident = "a/b" + "0" * 29  # as long as a full id
     encoded = quote(ident, safe="")
     path = f"/api/strategies/{encoded}/resume"
     fake_api.handlers[path] = lambda _req: (200, {})
+    fake_api.handlers[f"/api/strategies/{encoded}"] = _strategy("paused", ident)
 
     code = main(["strategies", "resume", ident, "--note", "back", "--app", app])
     captured = capsys.readouterr()
     hits = _hits(fake_api, path)
 
-    assert encoded == "a%2Fb"
+    assert encoded.startswith("a%2Fb0")
     assert code == 0
     assert len(hits) == 1
     assert hits[0]["method"] == "POST"
     assert hits[0]["body"] == {"note": "back"}
-    assert f"resume strategy {ident}? [y/N]" in captured.err
+    assert "resume strategy 'Alpha'? [y/N]" in captured.err
     assert "resumed" in captured.out
     assert REFRESH not in captured.out
     assert ACCESS not in captured.out

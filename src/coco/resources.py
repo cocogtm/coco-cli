@@ -8,7 +8,7 @@ import unicodedata
 import urllib.parse
 from datetime import UTC, datetime
 
-from coco import creds
+from coco import cards, creds, strategies
 from coco.authapi import AccessToken, ApiError, ApiTimeout, AuthError, InvalidGrant
 from coco.config import Exit
 from coco.output import clean, err, out, redact_obj, redact_text
@@ -17,9 +17,6 @@ _EXPIRED = "Your CLI login expired or was revoked. Run `coco login`."
 _COUNTS = ("runs", "events", "pendingApprovals")
 _YES = "--yes: skipping confirmation"
 _WRITES = {
-    ("strategies", "pause"),
-    ("strategies", "resume"),
-    ("strategies", "run"),
     ("tasks", "create"),
     ("chats", "delete"),
 }
@@ -55,20 +52,31 @@ def run(app: str, args, *, access=None) -> int:
             return Exit.AUTH
         access = AccessToken(app, refresh)
     acting = args.cmd == "tasks" and args.sub in _TASK_ACTIONS
-    writing = acting or (args.cmd, args.sub) in _WRITES
+    strategy = args.cmd == "strategies" and hasattr(args, "id")
+    changing = strategy and strategies.writes(args)
+    writing = acting or changing or (args.cmd, args.sub) in _WRITES
     if args.cmd == "tasks" and hasattr(args, "ref"):
         args.ref = args.ref.strip().lower()
     try:
         if acting:
             args.task = _find_task(access, args.ref)
-            refusal = _not_offered(args)
-            if refusal is not None:
-                err(refusal)
-                return Exit.BACKEND
+        if strategy:
+            args.strategy = _find_strategy(access, args.id.strip())
+        refusal = _not_offered(args) if acting else None
+        if changing:
+            refusal = strategies.refusal(args, _named(args.strategy), _interactive())
+        if refusal is not None:
+            err(refusal)
+            return Exit.BACKEND
+        if changing and strategies.unchanged(args):
+            err("The schedule is already like this; nothing was changed.")
+            writing = False
         if writing:
             stopped = _confirm(args)
             if stopped is not None:
                 return stopped
+        if changing and args.sub == "run" and strategies.draft(args.strategy):
+            _check_draft(access, args.strategy)
         payload = _mutate(access, args) if writing else _get(access, args)
     except AuthError as exc:
         err(_EXPIRED)  # first: a store that cannot be rewritten must not hide the way out
@@ -101,15 +109,18 @@ def _get(access: AccessToken, args):
     sub = args.sub
     if cmd == "strategies" and sub == "list":
         return access.request("GET", "/api/strategies", query=_strategies_query(args))
-    if cmd == "strategies" and sub == "show":
-        return access.request("GET", "/api/strategies/" + _quote(args.id))
+    if cmd == "strategies" and sub in ("show", "schedule"):
+        return args.strategy
+    if cmd == "strategies":
+        path = f"/api/strategies/{_quote(args.strategy['id'])}/{sub}"
+        return access.request("GET", path, query=_page_query(args))
     if cmd == "tasks" and sub == "list":
         return access.request("GET", "/api/tasks", query=_tasks_query(args))
     if cmd == "tasks" and sub == "show":
         ref = args.ref if _is_full(args.ref) else _find_task(access, args.ref)["ref"]
         return access.request("GET", "/api/tasks/by-ref/" + _quote(ref))
     if cmd == "chats" and sub == "list":
-        return access.request("GET", "/api/conversations", query=_chats_query(args))
+        return access.request("GET", "/api/conversations", query=_page_query(args))
     if cmd == "chats" and sub == "show":
         return history(access, args.id)
     raise ApiError("unknown command")
@@ -134,26 +145,63 @@ def _find_task(access: AccessToken, ref: str) -> dict:
         if not isinstance(task, dict) or not isinstance(task.get("ref"), str):
             raise ApiError("invalid response")
         return task
+    _long_enough(ref, "task")
+    rows = _rows(access.request("GET", "/api/tasks"), "tasks")
+    return _one_match(ref, rows, ("task", "tasks"), ("ref", "boardStatus"))
+
+
+def _find_strategy(access: AccessToken, ref: str) -> dict:
+    """The strategy as the server has it now; the list only turns a short id into a full one."""
+    if len(_ref_parts(ref)[1]) != _UUID_DIGITS:
+        _long_enough(ref, "strategy")
+        rows = access.request("GET", "/api/strategies", query={"include_archived": "true"})
+        rows = rows if isinstance(rows, list) else []
+        ref = _one_match(ref, rows, ("strategy", "strategies"), ("id", "status"))["id"]
+    found = access.request("GET", "/api/strategies/" + _quote(ref))
+    if not isinstance(found, dict) or not isinstance(found.get("id"), str):
+        raise ApiError("invalid response")
+    return found
+
+
+def _check_draft(access: AccessToken, asked: dict) -> None:
+    """The user said yes to one draft: the server must still have that draft."""
+    now = _find_strategy(access, asked["id"])
+    if any(now.get(key) != asked.get(key) for key in ("status", "config", "archived_at")):
+        raise ApiError(f"{_named(asked)} changed while the question was open. Nothing was started. "
+                       "Look at it with `coco strategies show`, then try again.")
+
+
+def _long_enough(ref: str, noun: str) -> None:
+    if len(_ref_parts(ref)[1]) < _MIN_REF:
+        raise ApiError(f"'{ref}' is too short; use at least {_MIN_REF} characters of the {noun} id")
+
+
+def _one_match(ref: str, rows: list, nouns: tuple[str, str], fields: tuple[str, str]) -> dict:
+    """The one row whose id starts with `ref`, else ApiError with a sentence; fields: id, status."""
     source, digits = _ref_parts(ref)
-    if len(digits) < _MIN_REF:
-        raise ApiError(f"'{ref}' is too short; use at least {_MIN_REF} characters of the task id")
+    key, status = fields
     found = []
-    for task in _rows(access.request("GET", "/api/tasks"), "tasks"):
-        if isinstance(task, dict) and isinstance(task.get("ref"), str):
-            task_source, task_digits = _ref_parts(task["ref"])
-            if task_digits.startswith(digits) and source in ("", task_source):
-                found.append(task)
+    for row in rows:
+        if isinstance(row, dict) and isinstance(row.get(key), str):
+            row_source, row_digits = _ref_parts(row[key])
+            if row_digits.startswith(digits) and source in ("", row_source):
+                found.append(row)
     if not found:
-        raise ApiError(f"no task matches '{ref}'; see `coco tasks list`")
+        raise ApiError(f"no {nouns[0]} matches '{ref}'; see `coco {nouns[1]} list`")
     if len(found) > 1:
-        rows = ["\t".join((t["ref"], _cell(t, "boardStatus"), _title(t))) for t in found]
-        head = f"{len(found)} tasks match '{ref}'; type more characters of the id:"
-        raise ApiError("\n".join([head, *rows]))
+        shown = ["\t".join((r[key], _cell(r, status), _title(r))) for r in found]
+        head = f"{len(found)} {nouns[1]} match '{ref}'; type more characters of the id:"
+        raise ApiError("\n".join([head, *shown]))
     return found[0]
 
 
-def _title(task: dict) -> str:
-    return _one_line(clean(redact_text(_cell(task, "title"))))
+def _title(row: dict) -> str:
+    """The title of a task, or the name of a strategy."""
+    return _one_line(clean(redact_text(_cell(row, "title" if "title" in row else "name"))))
+
+
+def _named(row: dict) -> str:
+    return f"'{_title(row)}'"
 
 
 def _not_offered(args) -> str | None:
@@ -258,12 +306,8 @@ def _prompt(args) -> str:
     sub = args.sub
     if cmd == "tasks" and sub in _TASK_ACTIONS:
         action, target = _task_text(args, 0).split(" ", 1)
-    elif cmd == "strategies" and sub == "pause":
-        action, target = "pause strategy", args.id
-    elif cmd == "strategies" and sub == "resume":
-        action, target = "resume strategy", args.id
-    elif cmd == "strategies" and sub == "run":
-        action, target = "run strategy", args.id
+    elif cmd == "strategies":
+        action, target = strategies.question(args, _named(args.strategy)).split(" ", 1)
     elif cmd == "tasks" and sub == "create":
         action, target = "create task", f"'{args.title}'"
     else:
@@ -280,16 +324,15 @@ def _task_text(args, index: int) -> str:
 def _mutate(access: AccessToken, args):
     cmd = args.cmd
     sub = args.sub
-    if cmd == "strategies" and sub == "pause":
-        return access.request(
-            "POST", "/api/strategies/" + _quote(args.id) + "/pause", _given(args)
-        )
-    if cmd == "strategies" and sub == "resume":
-        return access.request(
-            "POST", "/api/strategies/" + _quote(args.id) + "/resume", _note(args)
-        )
-    if cmd == "strategies" and sub == "run":
-        return access.request("POST", "/api/strategies/" + _quote(args.id) + "/run-now", {})
+    if cmd == "strategies":
+        method, action, body = strategies.request(args)
+        path = "/api/strategies/" + _quote(args.strategy["id"]) + action
+        try:
+            return access.request(method, path, body)
+        except ApiError as exc:
+            if sub == "schedule" and exc.status == 409 and "version mismatch" in str(exc):
+                raise ApiError(strategies.CONFLICT) from None
+            raise
     if cmd == "tasks" and sub == "create":
         return access.request("POST", "/api/tasks", _task_body(args))
     if cmd == "tasks":
@@ -301,24 +344,6 @@ def _mutate(access: AccessToken, args):
     if cmd == "chats" and sub == "delete":
         return access.request("DELETE", "/api/conversations/" + _quote(args.id))
     raise ApiError("unknown command")
-
-
-def _given(args) -> dict:
-    body: dict = {}
-    reason = getattr(args, "reason", None)
-    note = getattr(args, "note", None)
-    if reason is not None:
-        body["reason"] = reason
-    if note is not None:
-        body["note"] = note
-    return body
-
-
-def _note(args) -> dict:
-    note = getattr(args, "note", None)
-    if note is None:
-        return {}
-    return {"note": note}
 
 
 def _task_body(args) -> dict:
@@ -345,14 +370,8 @@ def _task_body(args) -> dict:
 def _wrote(args, payload) -> None:
     cmd = args.cmd
     sub = args.sub
-    if cmd == "strategies" and sub == "pause":
-        out(f"paused strategy {args.id}")
-        return
-    if cmd == "strategies" and sub == "resume":
-        out(f"resumed strategy {args.id}")
-        return
-    if cmd == "strategies" and sub == "run":
-        out(f"ran strategy {args.id}")
+    if cmd == "strategies":
+        out(strategies.result(args, _named(args.strategy), payload))
         return
     if cmd == "tasks" and sub == "create":
         ref = _created_ref(payload)
@@ -415,7 +434,7 @@ def _tasks_query(args) -> dict | None:
     )
 
 
-def _chats_query(args) -> dict | None:
+def _page_query(args) -> dict | None:
     return _pairs(
         [("limit", getattr(args, "limit", None)), ("offset", getattr(args, "offset", None))]
     )
@@ -425,8 +444,12 @@ def _human(args, payload) -> None:
     cmd = args.cmd
     sub = args.sub
     if cmd == "strategies" and sub == "list":
-        rows = payload if isinstance(payload, list) else []
-        _table(rows, ("id", "status", "name"), "no strategies found")
+        rows = [row for row in payload if isinstance(row, dict)] if isinstance(payload, list) else []
+        if not rows:
+            _say_empty("no strategies found")
+        for row in rows:
+            status, *rest = strategies.list_cells(row)
+            out("\t".join((_cell(row, "id"), status, _title(row), *rest)))
         return
     if cmd == "tasks" and sub == "list":
         fields = ("ref", "boardStatus", "urgency", "title")
@@ -440,11 +463,24 @@ def _human(args, payload) -> None:
         )
         return
     if cmd == "strategies" and sub == "show":
-        _scalars(payload)
+        cards._print(strategies.show_lines(payload, _title(payload), args.full))
+        return
+    if cmd == "strategies" and sub == "schedule":
+        for line in strategies.schedule_lines(payload, _title(payload)):
+            out(line)
+        return
+    if cmd == "strategies":
+        rows = [row for row in _rows(payload, sub) if isinstance(row, dict)]
+        if not rows:
+            _say_empty("no runs yet" if sub == "runs" else "no saved versions yet")
+        for row in rows:
+            out(strategies.run_line(row) if sub == "runs" else strategies.version_line(row))
+        if isinstance(payload, dict) and isinstance(payload.get("nextOffset"), int):
+            err(f"There are more runs; see them with --offset {payload['nextOffset']}")
         return
     if cmd == "tasks" and sub == "show":
         task = payload.get("task") if isinstance(payload, dict) else None
-        _scalars(task if isinstance(task, dict) else {}, nested=False)
+        _scalars(task if isinstance(task, dict) else {})
         _counts(payload)
         return
     if cmd == "chats" and sub == "show":
@@ -490,16 +526,10 @@ def _cell(item, field: str) -> str:
     return _one_line(_compact(value))
 
 
-def _scalars(obj, *, nested: bool = True) -> None:
-    if not isinstance(obj, dict):
-        return
+def _scalars(obj: dict) -> None:
     for key in sorted(obj):
-        value = obj[key]
-        if isinstance(value, (dict, list)):
-            if nested:
-                out(f"{key}: {_compact(value)}", redacted=True)
-            continue
-        out(f"{key}: {_plain(value)}")
+        if not isinstance(obj[key], (dict, list)):
+            out(f"{key}: {_plain(obj[key])}")
 
 
 def _counts(payload) -> None:
