@@ -217,7 +217,9 @@ def test_help_explains_each_command(capsys) -> None:
         main(["--help"])
     assert stop.value.code == 0
     text = capsys.readouterr().out
-    for word in ("login", "logout", "whoami", "open", "strategies", "tasks", "chats", "files"):
+    for word in (
+        "login", "logout", "whoami", "open", "strategies", "tasks", "pending", "chats", "files",
+    ):
         assert re.search(rf"^ +{word} +[A-Z]", text, re.MULTILINE), word
     assert "/help" in text
 

@@ -8,7 +8,7 @@ import sys
 import threading
 import urllib.parse
 
-from coco import autonomy, cards, creds, filecmds, files, herdr, resources, reviews, slash
+from coco import autonomy, cards, creds, filecmds, files, herdr, pending, resources, reviews, slash
 from coco.authapi import AccessToken, ApiError, ApiTimeout, AuthError, InvalidGrant
 from coco.config import Exit
 from coco.output import describe, err, notice, out
@@ -139,6 +139,7 @@ class Repl:
         self._sent_reviews: list[reviews.Review] = []  # sent by the server, asked after the turn
         self._closed_reviews: set[str] = set()  # answered: never asked or sent again
         self._counted_reviews: list[reviews.Review] = []  # told at a moment when it breaks no text
+        self._other_items = 0  # what else waits; told in the same line
         self._at_prompt = False
         self._sent_files: list[dict] = []  # the files of the running turn
         self._left_chat = False  # this turn's chat was lost; the mode of a new chat is not shown yet
@@ -951,13 +952,13 @@ class Repl:
         return True
 
     def _count_reviews(self, loop: asyncio.AbstractEventLoop) -> None:
-        """Look for open reviews at the start of a chat. Nothing waits for it, and a failure is silent."""
+        """Look for what waits on the user at the start of a chat. Nothing waits for it, and a failure is silent."""
         if not self.interactive:
             return
 
-        def found(waiting: list[reviews.Review]) -> None:
+        def found(waiting: list[reviews.Review], more: int) -> None:
             self._know_reviews(waiting)
-            self._counted_reviews = waiting
+            self._counted_reviews, self._other_items = waiting, more
             if self._at_prompt and self._editor is not None and self._editor.draws:
                 self._say_reviews()  # above the open prompt; else before the next one
 
@@ -965,7 +966,8 @@ class Repl:
             try:
                 waiting, failed = reviews.waiting(self.access, _LOAD_TIMEOUT)
                 if not failed:
-                    loop.call_soon_threadsafe(found, waiting)
+                    more = pending.others(self.access, _LOAD_TIMEOUT, waiting)
+                    loop.call_soon_threadsafe(found, waiting, more)
             except Exception:  # noqa: BLE001, S110 - a dead login or a closed loop is reported elsewhere
                 pass
 
@@ -979,7 +981,8 @@ class Repl:
 
     def _say_reviews(self) -> None:
         counted, self._counted_reviews = self._counted_reviews, []
-        line = reviews.count_line([r for r in counted if r.id not in self._closed_reviews])
+        more, self._other_items = self._other_items, 0
+        line = pending.start_line([r for r in counted if r.id not in self._closed_reviews], more)
         if line:
             out(line)
 
