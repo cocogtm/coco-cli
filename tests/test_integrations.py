@@ -166,21 +166,34 @@ def test_the_state_of_a_connected_tool(tools, row, state, reason) -> None:
 
 @pytest.mark.parametrize(
     "row,state",
-    [  # isDemoAvailable in mcpCatalog.ts
+    [
         (_row("x", "X"), "Not connected"),
         (_row("x", "X", transportAvailable=False), "Coming soon"),
-        (_row("x", "X", availabilityStatus="coming_soon"), "Coming soon"),
-        (_row("hubspot", "X", availabilityStatus="coming_soon"), "Not connected"),
-        (_row("x", "X", availabilityStatus="coming_soon", authMode="oauth"), "Not connected"),
-        (_row("gmail", "X", availabilityStatus="coming_soon"), "Not connected"),
-        (_row("google_calendar", "X", availabilityStatus="coming_soon", authMode="oauth"), "Coming soon"),
-        (_row("google_calendar", "X", authMode="oauth"), "Not connected"),
+        (_row("hubspot", "X", availabilityStatus="coming_soon"), "Coming soon"),
+        (_row("hubspot", "X", availabilityStatus=None), "Coming soon"),
+        (_expired("gmail", "X"), "Needs attention"),
+        (_expired("gmail", "X", availabilityStatus="coming_soon"), "Coming soon"),
     ],
 )
 def test_a_tool_that_is_not_offered_is_coming_soon(tools, row, state) -> None:
     tools.available = [row]
     _code, out, _err = tools.run("list")
     assert out.split("\t")[1] == state
+
+
+@pytest.mark.parametrize("name,title", [("google_drive", "Google Drive"), ("claap", "Claap")])
+def test_the_server_decides_if_a_tool_can_be_connected(tools, name, title) -> None:
+    """_require_mcp_available in routes/mcp.py: graduated, or an entitlement of this user."""
+    tools.available = [_row(name, title, authMode="oauth", availabilityStatus="coming_soon")]
+    assert tools.run("list")[1].split("\t")[1] == "Coming soon"
+    code, _out, err = tools.connect(name)
+    assert code == Exit.BACKEND and f"{title} is coming soon" in err
+    assert tools.opened == []
+    tools.looks = 0
+    tools.available = [_row(name, title, authMode="oauth", entitled=True)]
+    tools.later = [([_on(name, title)], [])]
+    assert tools.connect(name)[0] == 0
+    assert tools.opened == [tools.link(name)]
 
 
 def test_no_secret_is_printed(tools) -> None:
@@ -365,6 +378,9 @@ def test_connect_without_a_browser_still_prints_the_link(tools, monkeypatch) -> 
     [
         ([_on("attio", "Attio")], [], 0, "Attio is connected and works"),
         ([], [_row("attio", "Attio", transportAvailable=False)], 1, "Attio is coming soon"),
+        # the server refuses a reconnect too
+        ([], [_expired("attio", "Attio", availabilityStatus="coming_soon")], 1, "Attio is coming soon"),
+        ([_on("attio", "Attio", "auth_refused", availabilityStatus="coming_soon")], [], 1, "Attio is coming soon"),
         ([_on("attio", "Attio", "auth_refused", metered=True)], [], 1, COCO_SIDE),
     ],
 )
@@ -501,6 +517,13 @@ def test_the_chat_prints_no_command_with_a_name_that_the_server_does_not_list(tu
     assert "\x1b[2K" not in err
 
 
+def test_the_chat_prints_no_command_that_the_server_refuses(turn) -> None:
+    rows = {"connected": [], "available": [_expired("gmail", "Gmail", availabilityStatus="coming_soon")]}
+    err = turn([_needs("gmail")], listed=(200, rows))
+    assert "integrations connect" not in err
+    assert "`coco open integrations`" in err
+
+
 def test_the_chat_goes_on_when_the_list_does_not_load(turn) -> None:
     err = turn([_needs("gmail")], ["ok"], listed=(500, {}))
     assert "integrations connect" not in err
@@ -520,14 +543,7 @@ def test_the_rules_and_words_are_those_of_the_web_app() -> None:
     from coco import integrations
 
     source = Path(os.environ["COCO_WEB_REPO"]) / "cocoai-interface-main/src"
-    catalog, page = ((source / x).read_text() for x in ("lib/mcpCatalog.ts", "pages/Integrations.tsx"))
-
-    def names(constant: str) -> set[str]:
-        body = re.search(rf"{constant}: ReadonlySet<string> = new Set\(\[(.*?)\]\)", catalog, re.DOTALL)
-        return set(re.findall(r"'(\w+)'", body[1]))
-
-    assert names("DEMO_AVAILABLE") == integrations._OFFERED
-    assert names("OAUTH_WAITS_FOR_LAUNCH") == integrations._WAITS_FOR_LAUNCH
+    page = (source / "pages/Integrations.tsx").read_text()
     reasons = re.search(r"HEALTH_REASON_COPY[^{]*\{(.*?)\};", page, re.DOTALL)[1]
     assert dict(re.findall(r"(\w+): '([^']+)'", reasons)) == integrations._REASONS
     for text in (integrations._COCO_SIDE, "Coco will stop using it until you reconnect.", "Coming soon"):

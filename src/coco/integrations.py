@@ -1,6 +1,7 @@
 """The tools that Coco can use: their state, the connect page and the disconnect.
 
-The rules and the words are those of the web app: pages/Integrations.tsx and lib/mcpCatalog.ts.
+The states and the words are those of the web app: pages/Integrations.tsx. What can be connected is the
+decision of the server: _require_mcp_available in routes/mcp.py refuses each other tool.
 A connection is made only in the browser: the OAuth callback needs a cookie that the CLI does not have.
 """
 
@@ -35,11 +36,6 @@ _HUBSPOT = (
     "HubSpot is connected but incomplete. HubSpot token access with CRM read permissions is required to "
     "continue. Disconnect and reconnect to approve it."
 )
-_OFFERED = frozenset(  # DEMO_AVAILABLE
-    {"apollo", "attio", "hubspot", "checkpoint_hubspot", "heyreach", "apify", "cargo", "lemlist",
-     "salesforge", "smartlead", "glyphic", "moltsets"}
-)
-_WAITS_FOR_LAUNCH = frozenset({"google_calendar"})  # OAUTH_WAITS_FOR_LAUNCH
 _COMMAND_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")  # safe to copy into a shell
 
 
@@ -53,21 +49,13 @@ class Tool:
     reason: str
     shared: bool  # a connection of the workspace
     connected: bool  # on the Connected tab of the web app
+    offered: bool  # the server accepts a connect, and also a reconnect
     config_id: str
     mcp_id: str
 
 
 def _key(name: str) -> str:
     return " ".join(name.split()).casefold()
-
-
-def _is_offered(row: dict, key: str) -> bool:
-    """isDemoAvailable: the other tools are on the Coming Soon tab."""
-    usable = row.get("transportAvailable") is True
-    if row.get("availabilityStatus") == "available":
-        return usable
-    oauth = row.get("authMode") == "oauth" or key == "gmail"
-    return usable and key not in _WAITS_FOR_LAUNCH and (key in _OFFERED or oauth)
 
 
 def _health(row: dict, key: str) -> tuple[str, str]:
@@ -94,11 +82,11 @@ def _tool(row: object, connected: bool) -> Tool | None:
     name = strategies._text(row.get("name")) if isinstance(row, dict) else ""
     if not name:
         return None
-    key = _key(name)
-    state, reason = _health(row, key) if connected or _is_offered(row, key) else (SOON, "")
+    offered = row.get("transportAvailable") is True and row.get("availabilityStatus") == "available"
+    state, reason = _health(row, _key(name)) if connected or offered else (SOON, "")
     ids = [value if isinstance(value, str) else "" for value in (row.get("configId"), row.get("mcpId"))]
     title = strategies._text(row.get("displayName")) or name
-    return Tool(name, title, state, reason, row.get("ownerScope") == "tenant", connected, *ids)
+    return Tool(name, title, state, reason, row.get("ownerScope") == "tenant", connected, offered, *ids)
 
 
 def load(access: AccessToken, timeout: float = 10) -> list[Tool]:
@@ -180,10 +168,11 @@ def _list(access: AccessToken, args) -> int:
 def _connect(access: AccessToken, args) -> int:
     tool = _current(_find(load(access), args.name))
     if tool.state == WORKING:
-        out(f"{tool.title} is connected and works." + ("" if tool.shared else " To sign in again, disconnect it first."))
+        again = " To sign in again, disconnect it first." if tool.offered and not tool.shared else ""
+        out(f"{tool.title} is connected and works.{again}")
         return Exit.OK
-    if tool.state == SOON:
-        raise ApiError(f"{tool.title} is coming soon; you cannot connect it yet")
+    if not tool.offered:
+        raise ApiError(f"{tool.title} is coming soon for your account; you cannot connect it now")
     if tool.reason == _COCO_SIDE:
         raise ApiError(f"{tool.title}: {_COCO_SIDE}")
     page = f"/integrations?connect={resources._quote(tool.name)}"
@@ -261,13 +250,13 @@ _COMMANDS = {"list": _list, "connect": _connect, "disconnect": _disconnect}
 
 
 def repair_lines(access: AccessToken, expired: list[tuple[str, str]], timeout: float) -> list[str]:
-    """One line for each tool of (name, display name). A command has only a name that the server lists."""
+    """One line for each tool of (name, display name). A command has only a name that the server accepts."""
     tools = load(access, timeout)
     lines = []
     for name, title in expired:
         found = _matches(tools, name) or _matches(tools, title)
         names = {t.name for t in found}
-        if len(names) == 1 and _COMMAND_NAME.fullmatch(found[0].name):
+        if len(names) == 1 and found[0].offered and _COMMAND_NAME.fullmatch(found[0].name):
             lines.append(f"{found[0].title} needs a new sign-in: `coco integrations connect {found[0].name}`")
         else:
             lines.append(REPAIR)
