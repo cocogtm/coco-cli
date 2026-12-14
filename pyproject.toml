@@ -13,7 +13,10 @@ classifiers = [
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
 ]
-dependencies = ["websockets>=15.0,<17"]
+dependencies = [
+    "prompt-toolkit>=3.0.50,<4",
+    "websockets>=15.0,<17",
+]
 
 [project.urls]
 Homepage = "https://github.com/cocogtm/coco-cli"

@@ -79,15 +79,26 @@ class _Stop(Exception):
 
 
 _RETRY = object()  # a stale card reader released stdin without reading: the prompt reads itself
+_PROMPT = "> "
+
+
+def _line_editor():
+    """The line editor on a terminal; None for piped input, where one line stays one message."""
+    if not sys.stdin.isatty() or sys.platform == "win32":
+        return None
+    from coco.lineedit import LineEditor  # only a terminal pays for the import
+
+    return LineEditor(_PROMPT, _RETRY)
 
 
 class Repl:
     def __init__(
-        self, app: str, *, conversation=None, read_line=input, access=None, interactive=None
+        self, app: str, *, conversation=None, read_line=None, access=None, interactive=None
     ) -> None:
         self.app = app
         self.conversation_id = conversation
-        self.read_line = read_line
+        self._editor = _line_editor() if read_line is None else None
+        self.read_line = read_line or self._editor or input
         self.interactive = sys.stdin.isatty() if interactive is None else interactive
         self.access = access
         self._started = False
@@ -133,7 +144,7 @@ class Repl:
             line = await self._orphan_wait
             if line is not _RETRY:
                 self._not_sent(line)
-        return await self._on_thread(lambda: self.read_line("> "), idle=True)
+        return await self._on_thread(lambda: self.read_line(_PROMPT), idle=True)
 
     @staticmethod
     def _not_sent(line: object) -> None:
@@ -213,6 +224,8 @@ class Repl:
         finally:
             if not fut.done():
                 fut.cancel()  # the thread may still hold stdin; its late line goes nowhere
+                if self._editor is not None:
+                    self._editor.close_prompt()
 
     def prompt_blocked(self) -> bool:
         """True while a prompt thread still sits in read_line (after Ctrl-C at the prompt)."""
@@ -223,6 +236,8 @@ class Repl:
         """Run the session; on every exit path a revoked login is deleted and ends in Exit.AUTH."""
         code = _SIGINT  # only a Ctrl-C that escaped everything leaves this value
         try:
+            if self._editor is not None:
+                self._editor.start()
             code = self._run()
         except KeyboardInterrupt:
             pass
@@ -245,6 +260,8 @@ class Repl:
             signal.signal(signal.SIGINT, old)
 
     def _finish(self, code: int) -> int:
+        if self._editor is not None:
+            self._editor.finish()  # first: the hint below needs a normal terminal
         try:
             return self._finish_session(code)
         finally:
@@ -813,8 +830,8 @@ class Repl:
         return True
 
     def _ask(self, state: cards.Turn, prompt: str, gone: list | None = None) -> str:
-        # ponytail: a reader thread already blocked in input() after Ctrl-C can still swallow one
-        # line of the next prompt; upgrade path is loop.add_reader / a cancellable reader.
+        # ponytail: without the line editor, a reader thread already blocked in input() after Ctrl-C
+        # can still swallow one line of the next prompt.
         def stale() -> bool:
             return self._cancelling or state is not self._turn_state or bool(gone)
 
@@ -831,7 +848,7 @@ class Repl:
                 raise cards.Abort from None
             self._reading = False
             raise
-        if stale():
+        if stale() or line is _RETRY:  # _RETRY also when the editor was told to close the prompt
             self._orphaned(False, line)  # _RETRY: nothing was read, the chat prompt reads itself
             raise cards.Abort
         self._reading = False
