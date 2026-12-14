@@ -16,8 +16,20 @@ Upgrade: `uv tool upgrade joinco` / `pipx upgrade joinco`. Uninstall: `uv tool u
 ## Commands
 
 - `coco login [--no-browser]` / `coco logout` / `coco whoami` - browser PKCE login, revoke, identity (name, email, company)
-- `coco` - streaming chat REPL (`/new`, `/chats`, `/open [<id>]`, `/mode [safe|ask|autonomous]`, `/attach [path]`, `/stop-run`, `/quit`; Ctrl-C cancels a turn; global `--conversation <id>`). Approvals, choices, text questions and strategy cards, company-profile reviews and run approvals are answered in the terminal on a TTY.
+- `coco` - streaming chat REPL (`/new`, `/chats`, `/open [<id>]`, `/mode [safe|ask|autonomous]`, `/attach [path]`, `/review`, `/stop-run`, `/quit`; Ctrl-C cancels a turn; global `--conversation <id>`). Approvals, choices, text questions and strategy cards, company-profile reviews and run approvals are answered in the terminal on a TTY.
   - When an approval card cuts a long value, it says how many characters are hidden. Answer `v` to see the full text before you decide.
+  - `/review` shows the beliefs and the meta proposals that wait for your answer, one after the other: what Coco believes or proposes, the present value, and where it comes from.
+
+    | Answer | What it does |
+    |---|---|
+    | `c` (belief) or `a` (meta proposal) | Confirm or approve it. |
+    | `r` | Reject it; nothing changes. |
+    | `e` | Type a new statement or value. It is saved only when you then confirm or approve. An autonomy level cannot be changed here. |
+    | `s` | Skip it; it stays open. |
+    | `q` | Stop; the other reviews stay open. |
+    | `v` | Show the full text, when a value is cut. |
+
+    At the start and after `/new`, one line says how many reviews wait. A review that Coco sends during a turn is asked after the answer of that turn. If a save fails, the CLI says `not saved` and the review does not count as answered. Without a terminal, the CLI prints the web link.
   - `/open <id>` and `--conversation <id>` print the last 10 messages of the chat and its `web:` link; `coco chats show <id>` prints all of them. If the history cannot be loaded (or Ctrl-C stops the load), the chat still opens.
   - `/chats`, or `/open` without an id, lists the 10 most recent chats; type a number to open one, or press Enter to cancel. Without a terminal it only prints the list.
   - The mode says what Coco may do without a question. `coco`, `/new`, `/open` and `/mode` show the mode and where it comes from, for example `mode: autonomous (account default)`.
@@ -37,8 +49,8 @@ Upgrade: `uv tool upgrade joinco` / `pipx upgrade joinco`. Uninstall: `uv tool u
     | `\` then Enter, or Alt+Enter | Start a new line in the message. |
     | Left, Right, Home, End, Backspace, Delete | Move and correct. |
     | Up, Down | Move between the lines of a message, then through the messages and commands of this session. |
-    | Ctrl-C | End the session at `> ` and at the chat list; cancel the turn while Coco works or asks. |
-    | Ctrl-D on an empty line | End the session at `> `; close the chat list; cancel the turn at a question. |
+    | Ctrl-C | End the session at `> ` and at the chat list; cancel the turn while Coco works or asks; stop `/review`. |
+    | Ctrl-D on an empty line | End the session at `> `; close the chat list; cancel the turn at a question; stop `/review`. |
 
     A pasted text with several lines is one message, and only Enter sends it. Text that you type or paste before a question appears never answers it. The history is not saved to disk, and answers to questions are not in it. With piped input, with `TERM=dumb` or when the output goes to a file, there is no editor: each line is one message.
   - An unknown id gives `no such chat` and the current chat stays open. `coco --conversation <unknown id>` starts a new chat on a terminal and exits with code 1 without one.

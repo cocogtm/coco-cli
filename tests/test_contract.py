@@ -7,7 +7,7 @@ import os
 import re
 from pathlib import Path
 
-from coco import cards, ws_client
+from coco import cards, reviews, ws_client
 
 _PINNED = Path(__file__).parent / "fixtures" / "messages.ts"
 
@@ -38,8 +38,9 @@ def test_server_kinds_are_all_classified() -> None:
     kinds = _union(_source(), "ServerMessage")
     assert len(kinds) == len(set(kinds))
     handled = set(cards.HANDLERS)
-    groups = [handled, set(cards.DISPLAY), set(cards.LINK_FIRST)]
-    assert (len(handled), len(cards.DISPLAY), len(cards.LINK_FIRST)) == (9, 19, 4)
+    groups = [handled, set(cards.DISPLAY), set(cards.LINK_FIRST), set(reviews._PATHS)]
+    assert [len(g) for g in groups] == [9, 19, 2, 2]
+    assert set(reviews._PATHS) == ws_client.BOOTSTRAP_CARDS
     assert sum(len(g) for g in groups) == len(set().union(*groups))  # disjoint
     assert set(kinds) == set().union(*groups) | {"session"}
 
