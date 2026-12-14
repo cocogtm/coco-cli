@@ -26,8 +26,17 @@ _WRAPPER = re.compile(
 )
 # reconnectIntegration.ts
 _REAUTH = re.compile(r'oauth_reauthorization_required|reauthorization_required\\?"\s*:\s*true')
-_PROVIDER = re.compile(r'provider_(?:display_)?name\\?"\s*:\s*\\?"([^"\\]+)')
+_PROVIDER = re.compile(r'(provider_(?:display_)?name)\\?"\s*:\s*\\?"([^"\\]+)')
 _CRASH = re.compile(r"Error executing tool [^\n:]*:\s*")
+
+
+def expired(result: object) -> tuple[str, str] | None:
+    """(name, display name) of a tool that needs a new sign-in, each "" when missing; server text."""
+    result = json.dumps(result) if isinstance(result, dict) else result
+    if not isinstance(result, str) or not _REAUTH.search(result):
+        return None
+    found = dict(reversed(_PROVIDER.findall(result)))  # the first one of each counts
+    return found.get("provider_name", ""), found.get("provider_display_name", "")
 
 
 def read(result: object) -> tuple[str, str]:
@@ -37,9 +46,9 @@ def read(result: object) -> tuple[str, str]:
     if not isinstance(result, str):
         return _UNCLEAR
     text = _unwrap(result).strip()
-    if _REAUTH.search(result):
-        name = _PROVIDER.search(result)
-        return "failed", f"connect {name[1] if name else 'the tool'} again: `coco open integrations`"
+    reconnect = expired(result)
+    if reconnect is not None:
+        return "failed", f"{reconnect[1] or reconnect[0]} connection expired".strip()
     if text.startswith("Not run"):
         return "not run", text.removeprefix("Not run:").strip() or _NO_REASON
     if text.startswith(("Error executing tool", "[Tool execution")):

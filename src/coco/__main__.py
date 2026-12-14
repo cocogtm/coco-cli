@@ -6,7 +6,7 @@ import argparse
 import os
 import sys
 
-from coco import __version__, commands, credits, filecmds, login, openpage, resources
+from coco import __version__, commands, credits, filecmds, integrations, login, openpage, resources
 from coco.config import ConfigError, Exit, resolve_app
 from coco.output import err
 from coco.repl import Repl
@@ -16,6 +16,7 @@ _STRATEGY = "id of the strategy from `coco strategies list`, or its first charac
 _TASK = "ref of the task from `coco tasks list`, or the first characters of its id (at least 4)"
 _CHAT = "id of the chat, from `coco chats list`"
 _FILE = "id of the file from `coco files list`, or its first characters (at least 4)"
+_TOOL = "name or display name from `coco integrations list`, in any letter case, for example hubspot"
 _PENDING = "id of the item from `coco pending list`, or its first characters (at least 4)"
 
 
@@ -218,6 +219,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="the new file, or the folder for it (default: the current folder and the name in Coco)",
     )
     files_rename.add_argument("name", help="the new name, at most 255 characters")
+
+    tools = _group(sub, "integrations", "List, connect and disconnect the tools that Coco can use.")
+    _read_parser(tools, "list", "List the tools, if they work, and why not.")
+    for tool_parser in (
+        _command(tools, "connect", "Open the page that connects a tool, and wait until the tool works."),
+        _write_parser(tools, "disconnect", "Disconnect a tool. Coco stops using it until you reconnect."),
+    ):
+        tool_parser.add_argument("name", help=_TOOL)
     return parser
 
 
@@ -243,6 +252,8 @@ def main(argv: list[str] | None = None) -> int:
             return resources.run(app, args)
         if args.cmd == "files":
             return filecmds.run(app, args)
+        if args.cmd == "integrations":
+            return integrations.run(app, args)
         repl = Repl(app, conversation=args.conversation)
         code = repl.run()
         if repl.prompt_blocked():
