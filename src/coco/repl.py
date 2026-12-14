@@ -8,7 +8,20 @@ import sys
 import threading
 import urllib.parse
 
-from coco import autonomy, cards, creds, filecmds, files, herdr, pending, resources, reviews, slash
+from coco import (
+    autonomy,
+    cards,
+    creds,
+    filecmds,
+    files,
+    herdr,
+    integrations,
+    pending,
+    resources,
+    reviews,
+    slash,
+    toolresult,
+)
 from coco.authapi import AccessToken, ApiError, ApiTimeout, AuthError, InvalidGrant
 from coco.config import Exit
 from coco.output import describe, err, notice, out
@@ -140,6 +153,7 @@ class Repl:
         self._closed_reviews: set[str] = set()  # answered: never asked or sent again
         self._counted_reviews: list[reviews.Review] = []  # told at a moment when it breaks no text
         self._other_items = 0  # what else waits; told in the same line
+        self._expired: list[tuple[str, str]] = []  # tools that need a new sign-in, told at the prompt
         self._at_prompt = False
         self._sent_files: list[dict] = []  # the files of the running turn
         self._left_chat = False  # this turn's chat was lost; the mode of a new chat is not shown yet
@@ -160,6 +174,7 @@ class Repl:
             line = await self._orphan_wait
             if line is not _RETRY:
                 self._not_sent(line)
+        await self._say_expired()
         self._say_reviews()
         self._at_prompt = True
         try:
@@ -923,6 +938,9 @@ class Repl:
             if kind in BOOTSTRAP_CARDS and self._queue_review(frame):
                 continue
             if kind in cards.DISPLAY or kind in cards.INFO or kind == "session":
+                expired = toolresult.expired(frame.get("result")) if kind == "tool_result" else None
+                if expired is not None and expired not in self._expired:
+                    self._expired.append(expired)
                 command = self._add_file(frame) if kind == "artifact_ready" else ""
                 notice(kind, describe(frame, self._card_url(frame), command))
             else:
@@ -985,6 +1003,20 @@ class Repl:
         line = pending.start_line([r for r in counted if r.id not in self._closed_reviews], more)
         if line:
             out(line)
+
+    async def _say_expired(self) -> None:
+        """After a turn: the command that connects each tool which needed a new sign-in, once."""
+        expired, self._expired = self._expired, []
+        if not expired:
+            return
+        try:
+            lines = await self._load(
+                lambda: integrations.repair_lines(self.access, expired, _MODE_WAIT), _MODE_WAIT
+            )
+        except (ApiError, AuthError):
+            lines = [integrations.REPAIR]
+        for line in lines:
+            err(line)
 
     def _queue_review(self, frame: dict) -> bool:
         """Keep a review that the server sent for the end of the turn; False: it needs the web link."""

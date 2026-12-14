@@ -114,6 +114,12 @@ Upgrade: `uv tool upgrade joinco` / `pipx upgrade joinco`. Uninstall: `uv tool u
   - An existing file is replaced only after a question. Without a terminal the CLI refuses, and `-o` gives the file another name.
   - The file appears only when it is complete. Ctrl-C, a lost connection or a wrong size leaves no file.
   - `delete` removes the file from your workspace and cannot be undone.
+- `coco integrations list | connect <name> | disconnect <name>` - the tools that Coco can use
+  - `<name>` is the name that `list` shows first, or the display name, in any letter case. An unknown name lists the near ones.
+  - `list` shows the name, the state, the display name, who can use the connection, and the reason when a tool needs attention. The states are those of the web app: `Working`, `Needs attention`, `Not connected`, and `Coming soon` for a tool that you cannot connect yet. `--json` has the same fields and nothing else of the server's answer.
+  - `connect` prints the link of the connect page, opens it in the browser, and waits until the tool works, at most 10 minutes (then exit code 3). You sign in or type the key only in the browser. Ctrl-C ends the wait; you can still finish in the browser. Without a terminal it only prints the link.
+  - `disconnect` removes only your own connection. A connection that is shared with your workspace stays; the CLI prints the link to the web app.
+  - When a tool in a chat needs a new sign-in, the CLI names the command after the turn, for example `coco integrations connect gmail`.
 
 `coco --help` and `coco <command> --help` explain each command and option. On a terminal, an empty list prints one line, for example `no tasks found`; in a pipe it prints nothing.
 
