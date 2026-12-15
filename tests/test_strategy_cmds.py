@@ -9,6 +9,7 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 
 from coco.__main__ import main
+from coco.config import Exit
 from coco.creds import save
 
 LIVE = "1a2b3c4d-0000-4000-8000-000000000001"
@@ -395,7 +396,7 @@ def test_versions_lists_the_versions(hub) -> None:
 def test_restore_takes_only_a_version_number(hub) -> None:
     with pytest.raises(SystemExit) as stopped:
         hub.run("restore", DRAFT, "latest")
-    assert stopped.value.code == 2
+    assert stopped.value.code == Exit.USAGE
     assert hub.writes() == []
 
 

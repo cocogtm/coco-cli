@@ -46,15 +46,15 @@ def read_csv(path: str) -> tuple[bytes, str]:
 def _api(call, *args) -> dict:
     try:
         return call(*args, resource=True)
-    except authapi.AuthError:
-        raise AttachError("authentication failed; run `coco login`") from None
+    except authapi.AuthError as exc:  # the cause stays: `coco ask` chooses its exit code by it
+        raise AttachError("authentication failed; run `coco login`") from exc
     except authapi.ApiError as exc:
         text = str(exc)
         if text.startswith("HTTP 413"):
-            raise AttachError("file too large") from None
+            raise AttachError("file too large") from exc
         if text.startswith("HTTP 503"):
-            raise AttachError("file storage not configured") from None
-        raise AttachError(text) from None
+            raise AttachError("file storage not configured") from exc
+        raise AttachError(text) from exc
 
 
 def signed_address(app: str, url: object) -> tuple[str, str]:

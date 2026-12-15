@@ -8,6 +8,7 @@ import pytest
 
 from coco import authapi, resources
 from coco.__main__ import main
+from coco.config import Exit
 from coco.creds import save
 
 S1 = "1a2b3c4d-0000-4000-8000-0000000000aa"
@@ -48,7 +49,7 @@ def test_abbreviated_yes_is_rejected(fake_api, cfg_home, capsys) -> None:
     _sign_in(fake_api.url)
     with pytest.raises(SystemExit) as exc:
         main(["strategies", "pause", S1, "--y", "--app", fake_api.url])
-    assert exc.value.code == 2
+    assert exc.value.code == Exit.USAGE
     assert _hits(fake_api, PAUSE) == []
     with pytest.raises(SystemExit):
         main(["tasks", "list", "--jso", "--app", fake_api.url])
@@ -58,7 +59,7 @@ def test_missing_subcommand_is_usage_error(cfg_home, capsys) -> None:
     for cmd in ("tasks", "strategies", "chats"):
         with pytest.raises(SystemExit) as exc:
             main([cmd])
-        assert exc.value.code == 2
+        assert exc.value.code == Exit.USAGE
 
 
 def test_prompt_is_redacted_on_stderr_and_json_stdout_stays_valid(
