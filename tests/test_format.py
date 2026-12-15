@@ -252,3 +252,25 @@ def test_inline_code_keeps_its_spaces() -> None:
     shown = _visible(Markdown(lambda: 20).feed('Run `printf "a  b"` now and `x\ty` too\n'))
     assert 'printf "a  b"' in shown and "x\ty" in shown
     assert "\x00" not in shown and "\x01" not in shown
+
+
+def test_an_indented_code_block_keeps_its_spaces() -> None:
+    from coco.markdown import Markdown
+
+    shown = _visible(Markdown(lambda: _WIDTH).feed('Code:\n\n    def f():\n        return "a  b"\n\nAfter\n'))
+    assert shown.splitlines() == ["Code:", "", "  def f():", '      return "a  b"', "", "After"]
+
+
+def test_an_indented_list_item_is_not_code() -> None:
+    from coco.markdown import Markdown
+
+    shown = _visible(Markdown(lambda: _WIDTH).feed("- top\n\n    - nested\n"))
+    assert shown.splitlines() == ["• top", "", "    • nested"]
+
+
+def test_a_heading_keeps_its_inline_code_and_bold() -> None:
+    from coco.markdown import Markdown
+
+    shown = Markdown(lambda: _WIDTH).feed("# Using `**kwargs` and **bold** here\n")
+    assert "**kwargs" in shown and "Using" in shown
+    assert shown.endswith("\x1b[1mbold\x1b[22m\x1b[1m here\x1b[22m\n")

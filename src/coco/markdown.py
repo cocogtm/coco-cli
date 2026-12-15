@@ -90,6 +90,8 @@ class Markdown:
         self._part = ""  # text after the last line break
         self._table: list[str] = []  # rows of a table that has not ended
         self._fence = ""  # the open code fence, "" outside code
+        self._indented = False  # in a code block indented by 4 spaces
+        self._after_blank = True  # such a block starts only after a blank line
 
     def feed(self, text: str) -> str:
         *lines, self._part = (self._part + text).split("\n")
@@ -105,7 +107,7 @@ class Markdown:
     def finish(self) -> str:
         """The rest of the answer, as `flush`; then the next text starts outside any block."""
         shown = self.flush()
-        self._fence = ""
+        self._fence, self._indented, self._after_blank = "", False, True
         return shown
 
     def _columns(self) -> int:
@@ -120,6 +122,11 @@ class Markdown:
                 self._fence = ""
                 return ""
             return f"  {CODE}{line}{CODE_OFF}\n"
+        after_blank, self._after_blank = self._after_blank, not line.strip()
+        if line.startswith(("    ", "\t")) and (self._indented or (after_blank and not _ITEM.match(line))):
+            self._indented = True
+            return f"  {CODE}{line[4:] if line.startswith(' ') else line[1:]}{CODE_OFF}\n"
+        self._indented = self._indented and not line.strip()
         if line.lstrip().startswith("|"):
             self._table.append(line)
             return ""
@@ -132,7 +139,7 @@ class Markdown:
         if not line.strip():
             return shown + "\n"
         if heading := _HEADING.match(line):
-            return shown + self._lines(wrap(f"{BOLD}{inline(heading[1].replace('**', ''))}{BOLD_OFF}", width))
+            return shown + self._lines(wrap(f"{BOLD}{inline(heading[1]).replace(BOLD_OFF, BOLD_OFF + BOLD)}{BOLD_OFF}", width))
         if _RULE.match(line):
             return shown + f"{DIM}{'─' * min(width, 40)}{DIM_OFF}\n"
         if quote := _QUOTE.match(line):
