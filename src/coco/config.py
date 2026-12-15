@@ -22,6 +22,9 @@ class Exit(IntEnum):
     TIMEOUT = 3
     PROTOCOL = 4
     CONFIG = 5
+    STOPPED = 6  # `coco ask`: the answer stopped before its end (Ctrl-C gives 130)
+    REFUSED = 7  # `coco ask`: a card was refused, or it needs a person
+    USAGE = 64  # a wrong option or argument (argparse uses 2, which is AUTH here)
 
 
 def normalize_app(value: str) -> str:

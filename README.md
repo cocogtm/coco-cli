@@ -72,12 +72,17 @@ Upgrade: `uv tool upgrade joinco` / `pipx upgrade joinco`. Uninstall: `uv tool u
     | Ctrl-C | End the session at `> ` and at the chat list; cancel the turn while Coco works or asks (your next message stays in the same chat; if the server did not give the id of a new chat yet, the CLI says that a new chat starts); stop `/review`, `/download` and `/attach --library`. |
     | Ctrl-D on an empty line | End the session at `> `; close the chat list; cancel the turn at a question; stop `/review`, `/download` and `/attach --library`. |
 
-    A pasted text with several lines is one message, and only Enter sends it. Text that you type or paste before a question appears never answers it. The history is not saved to disk, and answers to questions are not in it. With piped input, with `TERM=dumb` or when the output goes to a file, there is no editor: each line is one message.
+    A pasted text with several lines is one message, and only Enter sends it. Text that you type or paste before a question appears never answers it. The history is not saved to disk, and answers to questions are not in it. With piped input, with `TERM=dumb` or when the output goes to a file, there is no editor: each line is one message. With piped input the CLI writes no `> ` prompt, so stdout has only the text of Coco. For one message from a script, use `coco ask`.
   - If Coco cannot find the open chat any more, the CLI says that your message was not sent, and the next message starts a new chat. A mode that you chose with `/mode` stays, and attached files stay ready.
   - `/credits` shows your balance and the billing link. Below 100 and below 25 credits the CLI prints one warning line at the start of a chat, and after a turn that crosses a limit.
   - `/retry` runs a failed or paused turn again, with the same text, files, mode, model and strategy, and not as a second message. The CLI names `/retry` only when the server allows it. A new message, `/new`, `/open` or a new connection ends this. A turn that already changed something cannot be retried. A turn that stopped because of low credits continues only when your balance is high enough; the CLI checks this. Without a terminal, nothing is retried by itself.
   - A tool line starts with `ok`, `failed`, `not run` (with the reason), `waiting` (for your approval) or `unclear` (the result is not readable).
   - An unknown id gives `no such chat` and the current chat stays open. `coco --conversation <unknown id>` starts a new chat on a terminal and exits with code 1 without one.
+- `coco ask [<question>] [--conversation <id>] [--mode safe|ask|autonomous] [--attach <file.csv>]... [--json]` - one message from a script: the CLI sends it, prints only the answer on stdout and ends
+  - Without `<question>`, the CLI reads stdin to its end. All lines are one message: `git log -5 | coco ask`. Without a question there is no message, and the exit code is 64.
+  - The mode line, the web link, tool lines and errors go to stderr. `--json` prints `answer`, `conversationId`, `files` (what Coco made, with `fileId`) and `status` (`complete`, `error`, `stopped` or `refused`). When no message was sent, for example without a login, there is no JSON.
+  - `--conversation` continues a chat; the global `coco --conversation <id> ask ...`, `--model` and `--strategy` also work. An unknown chat sends nothing. `--mode` sets the mode of the message; with `--conversation` it is saved for the chat, as `/mode`. If the CLI cannot set the mode or attach a file, it sends nothing.
+  - `coco ask` never answers a card, also on a terminal. It refuses a write approval and the answer goes on. A question for a person (a choice, a text question, a run approval, a site check) stops the answer. In both cases the CLI prints the web link and the exit code is 7. Ctrl-C stops the answer (exit code 130).
 - `coco credits [--json]` - credit balance and billing link; `--json` also has the last 10 transactions
 - `coco open <page>` - open a Coco page in the browser (same-origin app paths only): `coco`, `chats`, `tasks`, `runs`, `dashboard`, `assets`, `insights`, `strategies`, `skills`, `integrations`, `account`, `marketplace`, `members`, `relationships`, `notifications`, or a path such as `/strategies/<id>`. An unknown page lists these names.
 - `coco strategies list [--status <status>] [--include-archived] | show <id> [--full] | runs <id> [--limit <n>] [--offset <n>] | versions <id> | run <id> | pause <id> [--reason <text>] [--note <text>] | resume <id> [--note <text>] | stop <id> | schedule <id> [--cron <expression>] [--scheduled-actions on|off] | rename <id> <name> | duplicate <id> | archive <id> | unarchive <id> | restore <id> <version>`
@@ -139,6 +144,21 @@ Upgrade: `uv tool upgrade joinco` / `pipx upgrade joinco`. Uninstall: `uv tool u
 Read commands take `--json`; write commands prompt for confirmation; `--yes` skips the prompt only when stdin is not a terminal (on a terminal it always prompts), and never for `coco pending` or for `run` on a draft. Global flags: `--app <url>`, `--conversation <id>`, `--model <name>`, `--strategy <id>`.
 
 Credentials live in `~/.config/coco/credentials.json` (mode 0600); the access token is held in memory only.
+
+## Exit codes
+
+| Code | Meaning |
+|---|---|
+| `0` | Done. For `coco ask`: the answer is complete. |
+| `1` | Coco or the server gave an error, or the server refused the request. |
+| `2` | Not signed in, or the login expired or was revoked. Run `coco login`. |
+| `3` | A wait timed out. |
+| `4` | The server sent an answer that the CLI cannot read. |
+| `5` | A wrong value or setting: the app address, a page name, a file to attach. |
+| `6` | `coco ask`: the answer stopped before its end (stopped in the web app, or the connection was lost). |
+| `7` | `coco ask`: a card was refused, or it needs a person. The CLI prints the web link. |
+| `64` | A wrong option or argument. Until version 0.1.1 this was `2`, the same code as "not signed in". |
+| `130` | Ctrl-C. |
 
 ## Develop
 

@@ -8,6 +8,8 @@ import sys
 
 from coco import (
     __version__,
+    ask,
+    autonomy,
     commands,
     credits,
     filecmds,
@@ -28,6 +30,14 @@ _CHAT = "id of the chat, from `coco chats list`"
 _FILE = "id of the file from `coco files list`, or its first characters (at least 4)"
 _TOOL = "name or display name from `coco integrations list`, in any letter case, for example hubspot"
 _PENDING = "id of the item from `coco pending list`, or its first characters (at least 4)"
+
+
+class _Parser(argparse.ArgumentParser):
+    """A wrong option or argument exits with Exit.USAGE: 2, the code of argparse, means `not signed in`."""
+
+    def error(self, message: str):
+        self.print_usage(sys.stderr)
+        self.exit(int(Exit.USAGE), f"{self.prog}: error: {message}\n")
 
 
 def _command(parent, name: str, text: str) -> argparse.ArgumentParser:
@@ -65,7 +75,7 @@ def _version(text: str) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
+    parser = _Parser(
         prog="coco",
         allow_abbrev=False,
         description="Coco in the terminal. Without a command it starts a chat; type /help in the chat.",
@@ -83,6 +93,31 @@ def build_parser() -> argparse.ArgumentParser:
         "--strategy", default=None, metavar="ID", help=f"start a chat about this strategy: {_STRATEGY}"
     )
     sub = parser.add_subparsers(dest="cmd", title="commands", metavar="<command>")
+
+    ask_parser = _command(sub, "ask", "Send one message to Coco and print only the answer, for scripts.")
+    ask_parser.epilog = (
+        "Mode lines, links and tool lines go to stderr. Without a terminal of its own, a script never answers "
+        "a card: a write approval is refused, and a question for a person stops the answer. "
+        "Exit codes: 0 the answer is complete, 1 Coco or the server gave an error, 2 not signed in, "
+        "6 the answer stopped before its end, 7 a card was refused or needs a person, 64 a wrong option, "
+        "130 Ctrl-C. The README lists all exit codes."
+    )
+    ask_parser.add_argument(
+        "question", nargs="?", help="the message; without it, the CLI reads stdin to its end as one message"
+    )
+    ask_parser.add_argument(
+        "--conversation", default=argparse.SUPPRESS, metavar="ID", help=f"continue this chat: {_CHAT}"
+    )
+    ask_parser.add_argument(
+        "--mode", choices=autonomy.MODES,
+        help="the mode of this message; with --conversation it is saved for the chat, as /mode does",
+    )
+    ask_parser.add_argument(
+        "--attach", action="append", metavar="FILE", help="a CSV file (10 MiB max) for the message; can be repeated"
+    )
+    ask_parser.add_argument(
+        "--json", action="store_true", help="print the answer, the chat id, the files and the status as JSON"
+    )
 
     login_parser = _command(sub, "login", "Sign in with the browser.")
     login_parser.add_argument(
@@ -272,6 +307,8 @@ def main(argv: list[str] | None = None) -> int:
         args.timezone = args.timezone or "UTC"  # the web app repeats in UTC
     try:
         app = resolve_app(getattr(args, "app", None))
+        if args.cmd == "ask":
+            return ask.run(app, args)
         if args.cmd == "login":
             return login.login(app, no_browser=args.no_browser)
         if args.cmd == "logout":

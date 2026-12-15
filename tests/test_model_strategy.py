@@ -90,6 +90,7 @@ class _Coco:
         self.monkeypatch.setattr("sys.stdin", stdin)
         self.monkeypatch.setattr("coco.repl._line_editor", lambda: None)
         self.monkeypatch.setattr("builtins.input", read_line)
+        self.monkeypatch.setattr("coco.repl._piped_line", read_line)  # stdin that is not a terminal
         # main() ends the process when a prompt thread still lives; here that process is pytest
         self.monkeypatch.setattr("os._exit", lambda _code: None)
         return main(["--app", self.app, *options])
