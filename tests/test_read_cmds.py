@@ -207,6 +207,7 @@ def test_chats_and_task_show_omit_tokens(fake_api, cfg_home, capsys) -> None:
     assert task_code == 0
     assert task_out.out == (
         "boardStatus: todo\nref: T9\ntitle: Ship\nruns: 1\nevents: 0\npendingApprovals: 2\n"
+        "last runs:\nr\t-\t-\tstarted: -\tfinished: -\tduration: -\n"
     )
     streamed = list_out.out + show_out.out + task_out.out
     assert REFRESH not in streamed

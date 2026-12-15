@@ -6,7 +6,17 @@ import argparse
 import os
 import sys
 
-from coco import __version__, commands, credits, filecmds, integrations, login, openpage, resources
+from coco import (
+    __version__,
+    commands,
+    credits,
+    filecmds,
+    integrations,
+    login,
+    openpage,
+    resources,
+    runs,
+)
 from coco.config import ConfigError, Exit, resolve_app
 from coco.output import err
 from coco.repl import Repl
@@ -160,8 +170,18 @@ def build_parser() -> argparse.ArgumentParser:
     tasks_list.add_argument("--urgency", help="high, medium or low")
     tasks_list.add_argument("--query", dest="q", help="only tasks with this text")
     tasks_list.add_argument("--scheduled", action="store_true", help="only repeating tasks")
-    tasks_show = _read_parser(tasks, "show", "Show one task.")
+    tasks_show = _read_parser(tasks, "show", "Show one task and its last runs.")
     tasks_show.add_argument("ref", help=_TASK)
+    tasks_runs = _read_parser(tasks, "runs", "List the runs of a task, or show the steps of one run.")
+    tasks_runs.add_argument("ref", help=_TASK)
+    tasks_runs.add_argument(
+        "run", nargs="?", help="id of the run, or its first characters (at least 4); shows its steps"
+    )
+    tasks_runs.add_argument(
+        "--follow", action="store_true",
+        help="print each new step until the run ends, without <run> of the newest run; "
+        "Ctrl-C stops only the wait",
+    )
     tasks_create = _write_parser(tasks, "create", "Create a task.")
     tasks_create.set_defaults(fail=tasks_create.error)
     tasks_create.add_argument("title", help="title of the task")
@@ -192,6 +212,14 @@ def build_parser() -> argparse.ArgumentParser:
         task_parser.add_argument("ref", help=_TASK)
         if name == "owner":
             task_parser.add_argument("owner", choices=("coco", "user"), help="the new owner")
+
+    runs_list = _read_parser(
+        _group(sub, "runs", "Show what ran: strategies, plays and scheduled jobs."),
+        "list", "List all runs, newest first.",
+    )
+    runs_list.add_argument("--kind", type=str.lower, help="only this kind: strategy, play or cron")
+    runs_list.add_argument("--limit", type=int, help="how many, at most 200 (default 50)")
+    runs_list.add_argument("--offset", type=int, help="how many of the newest runs to leave out")
 
     pending = _group(sub, "pending", "List, show, approve and reject what waits for your decision.")
     _read_parser(pending, "list", "List what waits for you: drafts, approvals, proposals and captured writes.")
@@ -254,6 +282,8 @@ def main(argv: list[str] | None = None) -> int:
             return credits.run(app, args.json)
         if args.cmd == "open":
             return openpage.open_page(app, args.page)
+        if args.cmd == "runs" or (args.cmd, getattr(args, "sub", None)) == ("tasks", "runs"):
+            return runs.run(app, args)
         if args.cmd in ("strategies", "tasks", "pending", "chats"):
             return resources.run(app, args)
         if args.cmd == "files":

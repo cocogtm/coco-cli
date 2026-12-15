@@ -547,6 +547,9 @@ def _human(args, payload) -> None:
         task = payload.get("task") if isinstance(payload, dict) else None
         _scalars(task if isinstance(task, dict) else {})
         _counts(payload)
+        from coco import runs  # it uses this module
+
+        runs.show_last(payload, args.ref)
         return
     if cmd == "chats" and sub == "show":
         if not _rows(payload, "messages"):
