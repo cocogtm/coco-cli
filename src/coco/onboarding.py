@@ -284,7 +284,8 @@ def _answer(access: AccessToken, card: str, qid: str, key: str, row: dict | None
             return None
         if row.get("status") != "connected":
             try:
-                access.request("POST", f"/api/integrations/mcp/{resources._quote(mcp)}/provision")
+                path = f"/api/integrations/mcp/{resources._quote(mcp)}/provision"
+                access.request("POST", path, timeout=integrations._SETUP)  # the server creates the account
             except (ApiError, AuthError) as exc:
                 err(f"Failed to set up Coco CRM: {exc}")
                 return None

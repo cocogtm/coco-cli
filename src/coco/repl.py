@@ -916,6 +916,7 @@ class Repl:
         if pause is not None:
             again = pause.resumable
         again = again and isinstance(turn_id, str) and turn_id.strip() != ""
+        again = again and bool(self._frame)  # a turn the server started (onboarding) has no request to send again
         if pause is not None:
             self._set_balance(pause.balance)
             err("Turn paused. " + (credits.paused(pause.needed, pause.resume_at) if again else credits.NOT_SAFE))

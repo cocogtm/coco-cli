@@ -375,6 +375,15 @@ def test_the_first_strategy_card_of_the_onboarding_cannot_be_skipped(fake_ws, fa
     assert user.answers == [{"type": "strategy_pick", "cardId": "onboarding:first_strategy_options", "optionId": "s2"}]
 
 
+def test_a_failed_turn_after_the_first_strategy_is_not_offered_for_retry(fake_ws, fake_api, cfg_home, capsys) -> None:
+    failed = {"type": "error", "message": "boom", "retryable": True, "turnId": "T1", "conversationId": "C1"}
+    user = _NewUser(fake_ws, fake_api, [[_COMPLETE, _STRATEGY], [failed]])
+    _code, _p = _run(fake_ws, fake_api, cfg_home, ["1", "/retry", "/quit"])
+    assert [f["type"] for f in fake_ws.conns[-1]["frames"]] == ["session_ready", "strategy_pick"]
+    assert len(user.answers) == 1
+    assert "There is no failed turn to retry" in capsys.readouterr().err
+
+
 def test_a_user_who_finished_the_onboarding_goes_straight_to_the_chat(fake_ws, fake_api, cfg_home) -> None:
     user = _NewUser(fake_ws, fake_api, [], status={"onboardingComplete": True})
     _code, prompts = _run(fake_ws, fake_api, cfg_home, ["/quit"])
