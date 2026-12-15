@@ -28,7 +28,7 @@ from coco import (
 )
 from coco.authapi import AccessToken, ApiError, ApiTimeout, AuthError, InvalidGrant
 from coco.config import Exit
-from coco.output import columns, describe, err, notice, out
+from coco.output import answer, columns, describe, end_answer, err, notice, out
 from coco.ws_client import (
     BOOTSTRAP_CARDS,
     AuthRejected,
@@ -744,6 +744,7 @@ class Repl:
         self._sent_files = frame.get("attachments", [])
         self._left_chat = False
         self.answer, self.outcome = [], None
+        end_answer()  # a stopped answer may hold an unfinished line
         sent = False
         self._side_effect = False
         self._expiries = self._unavailable = 0
@@ -1260,7 +1261,7 @@ class Repl:
         if text:
             self.answer.append(text)
         if self.script is None:
-            out(text, end=end)
+            answer(text, end=end)
         else:
             self.script.write(text, end)
 

@@ -9,6 +9,7 @@ import re
 import sys
 
 from coco import toolresult
+from coco.markdown import Markdown
 
 _COCO_TOKEN = re.compile(r"coco\.token\.\S+")
 _CLI_TOKEN = re.compile(r"coco_cli_[A-Za-z0-9_-]+")
@@ -127,11 +128,17 @@ def redact_obj(value):
 
 
 _midline = False  # streamed text left the cursor mid-line
+_answer: Markdown | None = None  # the answer that is formatted now; its unfinished line is not shown yet
 
 
 def _break_line() -> None:
     """Start the next line when streamed text left the cursor mid-line (never a blank line)."""
-    global _midline
+    global _midline, _answer
+    if _answer is not None:  # other output comes in the answer: show what waits first
+        rest, _answer = _answer.finish(), None
+        if rest:
+            sys.stdout.write(rest + "\n")
+            sys.stdout.flush()
     if _midline:
         _midline = False
         sys.stdout.write("\n")
@@ -151,6 +158,34 @@ def out(text: str, end: str = "\n", *, redacted: bool = False) -> None:
         _midline = False
     elif shown:
         _midline = not shown.endswith("\n")
+
+
+def styled() -> bool:
+    """Format the answer: stdout is a terminal, NO_COLOR is not set and TERM is not dumb."""
+    return sys.stdout.isatty() and not os.environ.get("NO_COLOR") and os.environ.get("TERM") != "dumb"
+
+
+def answer(text: str, end: str = "\n") -> None:
+    """Coco's answer on stdout. On a terminal its markdown is formatted per finished line; else as `out`."""
+    global _answer, _midline
+    if _answer is None:
+        if not styled():
+            out(text, end=end)
+            return
+        _break_line()
+        _answer = Markdown(lambda: columns(), lambda line: clean(redact_text(line)))
+    shown = _answer.feed(text)
+    if end:
+        shown += _answer.finish() + end
+        _answer = None
+    sys.stdout.write(shown)
+    sys.stdout.flush()
+    _midline = False
+
+
+def end_answer() -> None:
+    """Show the rest of an answer that did not end, before the next turn."""
+    _break_line()
 
 
 def err(text: str) -> None:
