@@ -221,6 +221,8 @@ class Repl:
         self.answer: list[str] = []  # the answer text of the last turn
         self.outcome: str | None = None  # how the last turn ended: complete, error or cancelled
         self.refused = False  # a card was refused, or it needs a person (`coco ask` only)
+        self.sent = False  # the chat frame of a turn went out
+        self._ctrl_c = False  # Ctrl-C ended a wait before the first turn; `coco ask` then sends nothing
 
     async def _prompt(self) -> str:
         """read_line on a daemon thread, so the loop keeps parsing the socket while the prompt waits."""
@@ -516,19 +518,29 @@ class Repl:
         """`coco ask`: the mode, the files and one message. The status says how the answer ended."""
         script = self.script
         try:
-            if script.mode is not None:
+            if not self._ctrl_c and script.mode is not None:
                 runner.run(self._mode_command(script.mode))
-                if self.mode != script.mode:
+                if not self._ctrl_c and self.mode != script.mode:
                     err("No message was sent.")
                     return Exit.BACKEND
+            if self._ctrl_c:
+                err("No message was sent.")
+                return _SIGINT
+            for path in script.attach:  # every file is checked before the first upload
+                files.read_csv(path)
             for path in script.attach:
                 failed = self._upload(path)
                 if failed is not None:
                     err("No message was sent.")
-                    if isinstance(failed, files.AttachError):
-                        return Exit.CONFIG
-                    return Exit.AUTH if isinstance(failed, AuthError) else _exit_for(failed)
+                    cause = failed.__cause__ if isinstance(failed, files.AttachError) else failed
+                    if isinstance(cause, AuthError):
+                        return Exit.AUTH
+                    return Exit.BACKEND if cause is None else _exit_for(cause)
             status, by_user = runner.run(self._script_turn(script.text))
+        except files.AttachError as exc:
+            err(f"cannot attach: {exc}")
+            err("No message was sent.")
+            return Exit.CONFIG
         except _Stop as stop:
             return stop.code
         except KeyboardInterrupt:
@@ -556,6 +568,8 @@ class Repl:
         except InvalidGrant:
             raise _Stop(await self._revoked(_EXPIRED)) from None
         except (asyncio.CancelledError, TimeoutError) as exc:
+            if isinstance(exc, asyncio.CancelledError):
+                self._ctrl_c = True
             if self._client is not None and self._client.session_token is None:
                 await self._drop()  # a reconnect cut short leaves no half-open session behind
             if isinstance(exc, TimeoutError):
@@ -687,7 +701,7 @@ class Repl:
             if status is None or status == Exit.AUTH:
                 return status
         except (asyncio.CancelledError, KeyboardInterrupt):
-            pass  # Ctrl-C during startup cancels only this connection attempt
+            self._ctrl_c = True  # Ctrl-C during startup cancels only this connection attempt
         finally:
             self._new_chat = False
         await self._drop()
@@ -749,7 +763,7 @@ class Repl:
             self._resume_sent = False
             try:
                 if not sent:
-                    sent = True  # a send that raises may already have written it: never resend
+                    sent = self.sent = True  # a send that raises may already have written it: never resend
                     await self._client.send(frame)
                     if "attachments" in frame and failed is None:
                         self.attachments = []  # cleared only once the chat frame is out

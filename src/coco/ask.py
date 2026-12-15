@@ -50,7 +50,7 @@ def run(app: str, args) -> int:
         code = repl.run()
     if open_line[0]:
         stdout.write("\n")
-    if args.json and repl.outcome is not None and code in _STATUS:
+    if args.json and repl.sent and code in _STATUS:
         payload = {
             "answer": clean("".join(repl.answer)),
             "conversationId": repl.conversation_id,

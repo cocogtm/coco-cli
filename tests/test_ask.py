@@ -145,11 +145,22 @@ def test_json_has_the_answer_the_chat_and_the_files(ask, fake_ws) -> None:
     }
 
 
-def test_json_says_how_a_failed_answer_ended(ask, fake_ws) -> None:
-    _answer(fake_ws, {"type": "token", "content": "half"}, {"type": "error", "message": "model overloaded"})
-    code, out, _err = ask("hello", "--json")
-    assert code == Exit.BACKEND
-    assert json.loads(out) == {"answer": "half", "conversationId": None, "files": [], "status": "error"}
+@pytest.mark.parametrize(
+    "end,code,status",
+    [({"type": "error", "message": "model overloaded"}, Exit.BACKEND, "error"),
+     ({"type": "cancelled"}, Exit.STOPPED, "stopped"),
+     (None, Exit.STOPPED, "stopped")],
+    ids=["error", "stopped", "connection-lost"],
+)
+def test_json_says_how_a_failed_answer_ended(ask, fake_ws, end, code, status) -> None:
+    _answer(fake_ws, {"type": "token", "content": "half"}, *([end] if end else []), close=end is None)
+    shown, out, _err = ask("hello", "--json")
+    assert shown == code
+    assert json.loads(out) == {"answer": "half", "conversationId": None, "files": [], "status": status}
+
+
+def test_no_json_when_no_message_was_sent(ask, backend) -> None:  # noqa: F811
+    assert ask("hello", "--conversation", "nope", "--json")[:2] == (Exit.BACKEND, "")
 
 
 # --- --conversation, --mode, --attach ------------------------------------------------------
@@ -196,9 +207,26 @@ def test_a_mode_that_cannot_be_saved_sends_nothing(ask, backend, fake_api) -> No
     assert "could not save the mode" in err
 
 
-def test_a_file_that_cannot_be_attached_sends_nothing(ask, backend, tmp_path) -> None:  # noqa: F811
-    code, out, err = ask("hello", "--attach", str(tmp_path / "missing.csv"))
+def test_a_file_that_cannot_be_attached_sends_nothing(ask, backend, fake_api, tmp_path) -> None:  # noqa: F811
+    _wire(fake_api)
+    good = tmp_path / "good.csv"
+    good.write_bytes(b"a\n1\n")
+    code, out, err = ask("hello", "--attach", str(good), "--attach", str(tmp_path / "missing.csv"))
     assert code == Exit.CONFIG
+    assert (out, backend.frames) == ("", [])
+    assert "cannot attach" in err
+    assert not [r for r in fake_api.requests if r["path"].startswith("/api/files")]  # checked before uploads
+
+
+@pytest.mark.parametrize("status,code", [(401, Exit.AUTH), (500, Exit.BACKEND)])
+def test_an_upload_that_fails_on_the_server_keeps_its_exit_code(
+    ask, backend, fake_api, tmp_path, status, code  # noqa: F811
+) -> None:
+    _wire(fake_api, fail_upload=status)
+    path = tmp_path / "leads.csv"
+    path.write_bytes(b"a\n1\n")
+    shown, out, err = ask("hello", "--attach", str(path))
+    assert shown == code
     assert (out, backend.frames) == ("", [])
     assert "cannot attach" in err
 
@@ -325,6 +353,52 @@ def test_ask_in_a_pipe(fake_ws, fake_api, one_origin, cfg_home) -> None:  # noqa
     done = _coco(one_origin, "ask", input="hello\n")
     assert done.returncode == 0, done.stderr
     assert done.stdout == "hi there\n"
+
+
+@pytest.mark.parametrize("wait", ["connect", "mode-lookup"])
+def test_ctrl_c_before_the_message_sends_nothing(fake_ws, fake_api, one_origin, cfg_home, wait) -> None:  # noqa: F811
+    import asyncio
+    import base64
+    import threading
+
+    waiting, late = threading.Event(), threading.Event()
+    payload = base64.urlsafe_b64encode(b'{"sub": "u-1"}').decode().rstrip("=")
+    fake_api.handlers["/api/auth/cli/refresh"] = lambda _req: (200, {"token": f"h.{payload}.s", "expiresIn": 900})
+    fake_api.handlers["/api/settings/u-1"] = lambda _req: (200, {"autonomyMode": "ask"})
+    if wait == "connect":
+        async def on_session(_ws, _frame: dict) -> None:
+            waiting.set()
+            await asyncio.sleep(15)
+
+        fake_ws.on_session = on_session
+    else:
+        def slow(_req: dict) -> tuple[int, dict]:
+            waiting.set()
+            late.wait(15)
+            return 200, {"autonomyMode": "ask"}
+
+        fake_api.handlers["/api/settings/u-1"] = slow
+    save(one_origin, {"refreshToken": "coco_cli_RT"})
+    env = {**os.environ, "COCO_APP_URL": one_origin, "PYTHONDONTWRITEBYTECODE": "1"}
+    child = subprocess.Popen(
+        [sys.executable, "-m", "coco", "ask", "hello"], env=env, stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+    )
+    try:
+        assert waiting.wait(15)
+        time.sleep(0.2)
+        child.send_signal(signal.SIGINT)
+        out, err = child.communicate(timeout=20)
+    finally:
+        late.set()
+        if child.poll() is None:
+            child.kill()
+            child.communicate()
+    assert child.returncode == 130, err
+    assert out == ""
+    assert _chats(fake_ws) == []
+    assert "No message was sent." in err
+    assert "Traceback" not in err
 
 
 def test_ctrl_c_stops_the_answer_with_130(fake_ws, fake_api, one_origin, cfg_home) -> None:  # noqa: F811
