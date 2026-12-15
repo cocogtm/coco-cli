@@ -130,7 +130,7 @@ def test_a_paste_while_a_turn_runs_waits_for_enter(terminal, fake_ws) -> None:
     async def slow(ws, _frame: dict) -> None:
         import asyncio
 
-        await ws.send(json.dumps({"type": "token", "content": "working"}))
+        await ws.send(json.dumps({"type": "token", "content": "working\n"}))  # a finished line shows at once
         while not go.is_set():
             await asyncio.sleep(0.01)
         await ws.send(json.dumps({"type": "complete", "conversationId": "C1", "message": "x"}))
@@ -388,7 +388,7 @@ def _serve_cards(fake_ws, cards: list[dict], ready: threading.Event | None = Non
         await ws.send(json.dumps(message))
 
     async def on_chat(ws, _frame: dict) -> None:
-        await ws.send(json.dumps({"type": "token", "content": "working"}))
+        await ws.send(json.dumps({"type": "token", "content": "working\n"}))  # a finished line shows at once
         while ready is not None and not ready.is_set():
             await asyncio.sleep(0.01)
         await next_card(ws)

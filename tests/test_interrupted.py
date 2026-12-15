@@ -403,14 +403,14 @@ def test_second_ctrl_c_during_the_reconnect_after_cancel_exits_130(
     save(fake_ws.url, {"refreshToken": "coco_cli_RT"})
     repl = _repl(fake_ws, fake_api)
     _sigint_in(repl, "_drop")  # the first teardown after the cancel
-    real_out = repl_mod.out
+    real_out = repl_mod.answer  # the answer token goes through answer(), not out()
 
     def out_then_interrupt(text, **kwargs):
         real_out(text, **kwargs)
         if text == "hi ":
             os.kill(os.getpid(), signal.SIGINT)  # the first Ctrl-C, once the token has streamed
 
-    monkeypatch.setattr(repl_mod, "out", out_then_interrupt)
+    monkeypatch.setattr(repl_mod, "answer", out_then_interrupt)
     lines = iter(["hello", "/quit"])
     repl.read_line = lambda _p: next(lines)
     assert repl.run() == repl_mod._SIGINT
