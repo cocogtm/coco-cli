@@ -243,6 +243,9 @@ def _connect(access: AccessToken, name: str, stop) -> None:
         tool = integrations._current(found) if found else None
         if tool is None or tool.state == integrations.WORKING:
             return
+        if not tool.offered:  # as `coco integrations connect`: nothing to wait for
+            err(f"{tool.title} cannot be connected for your account now (coming soon). Your answer is saved.")
+            return
         openpage.open_page(access.app, f"/integrations?connect={resources._quote(tool.name)}")
         err(f"Connect {tool.title} in the browser. If no browser opened, open the link above.")
         err(f"Waiting, at most {integrations._WAIT / 60:.0f} minutes. Ctrl-C stops the wait.")

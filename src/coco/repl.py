@@ -760,7 +760,8 @@ class Repl:
 
     async def _startup_connect(self) -> int | None:
         """Best effort: keep auth exits, but let an unavailable backend wait for the first chat."""
-        self._new_chat = self.conversation_id is None
+        # a new user stays in the onboarding chat: newChat would leave out its first-strategy card (COC-1887)
+        self._new_chat = self.conversation_id is None and not self._setup
         try:
             status = await self._open()
             if status is None or status == Exit.AUTH:

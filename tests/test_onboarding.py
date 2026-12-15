@@ -262,6 +262,20 @@ def test_hubspot_answers_first_then_prints_the_link_and_waits(drive, fake_api, m
     assert "HubSpot is connected." in shown.out
 
 
+def test_a_crm_that_cannot_be_connected_now_saves_the_answer_and_does_not_wait(
+    drive, fake_api, monkeypatch, capsys
+) -> None:
+    opened: list[str] = []
+    monkeypatch.setattr("coco.openpage.open_page.__defaults__", (opened.append,))
+    soon = _tools()
+    soon["available"][0] = {**soon["available"][0], "transportAvailable": False, "availabilityStatus": "coming_soon"}
+    fake_api.handlers["/api/integrations/mcp/user"] = lambda _r: (200, soon)
+    _c, frames, _p, _s = drive([_CRM], ["1"])
+    assert _replies(frames) == [_crm_answer("hubspot")]
+    assert opened == []
+    assert "cannot be connected for your account now" in capsys.readouterr().err
+
+
 # --- the full run: first card to onboarding_complete ---------------------------------------------
 
 
@@ -357,6 +371,7 @@ def test_a_new_user_finishes_the_whole_onboarding_in_the_terminal(
         {"type": "strategy_pick", "cardId": "onboarding:first_strategy_options", "optionId": "s1"},
     ]
     assert [f["type"] for f in fake_ws.conns[-1]["frames"]].count("chat") == 0  # no message was needed
+    assert fake_ws.conns[-1]["frames"][0] == {"type": "session_ready"}  # no newChat: the onboarding chat
     assert prompts[-1] == "> "  # the chat opens only after the onboarding
     shown = capsys.readouterr()
     text = shown.out + shown.err
