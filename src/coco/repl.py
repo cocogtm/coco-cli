@@ -519,10 +519,12 @@ class Repl:
         script = self.script
         try:
             if not self._ctrl_c and script.mode is not None:
-                runner.run(self._mode_command(script.mode))
+                failed = runner.run(self._mode_command(script.mode))
                 if not self._ctrl_c and self.mode != script.mode:
                     err("No message was sent.")
-                    return Exit.BACKEND
+                    if isinstance(failed, AuthError):
+                        return Exit.AUTH
+                    return Exit.BACKEND if failed is None else _exit_for(failed)
             if self._ctrl_c:
                 err("No message was sent.")
                 return _SIGINT
@@ -1533,8 +1535,10 @@ class Repl:
                 self._mode_note = str(exc)
         self._print_mode(start)
 
-    async def _mode_command(self, value: str) -> None:
-        """`/mode` shows the mode; `/mode <value>` saves it, or keeps it for a chat with no id yet."""
+    async def _mode_command(self, value: str) -> ApiError | AuthError | None:
+        """`/mode` shows the mode; `/mode <value>` saves it, or keeps it for a chat with no id yet.
+
+        Returns the error when the save failed (`coco ask` exits with its code)."""
         chat_id = self.conversation_id
         if value and value not in autonomy.MODES:
             err("usage: /mode " + "|".join(autonomy.MODES))
@@ -1550,7 +1554,7 @@ class Repl:
                     self._print_mode()  # still true: the next chat frame carries it
                 else:
                     await self._show_mode()
-                return
+                return exc
             self.mode, self._mode_note, self._chosen = value, autonomy.SAVED, value
             self._print_mode()
         else:
@@ -1558,6 +1562,7 @@ class Repl:
             await self._show_mode()
         if value == "autonomous":
             (out if self.interactive else err)(autonomy.AUTONOMOUS)
+        return None
 
     async def _model_command(self, name: str | None) -> bool:
         """List the models, or set the one with this name for the next messages. False: nothing changed."""

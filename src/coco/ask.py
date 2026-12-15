@@ -11,7 +11,7 @@ from coco.output import clean, err, redact_obj, redact_text
 from coco.repl import Repl, Script
 
 _NO_QUESTION = 'no question: type it after `coco ask` in quotes, or pipe it in: echo "..." | coco ask'
-_STATUS = {Exit.OK: "complete", Exit.BACKEND: "error", Exit.STOPPED: "stopped", Exit.REFUSED: "refused", 130: "stopped"}
+_STATUS = {Exit.OK: "complete", Exit.STOPPED: "stopped", Exit.REFUSED: "refused", 130: "stopped"}  # else: error
 
 
 def question(argument: str | None) -> str:
@@ -50,12 +50,12 @@ def run(app: str, args) -> int:
         code = repl.run()
     if open_line[0]:
         stdout.write("\n")
-    if args.json and repl.sent and code in _STATUS:
+    if args.json and repl.sent:
         payload = {
             "answer": clean("".join(repl.answer)),
             "conversationId": repl.conversation_id,
             "files": repl._files,
-            "status": _STATUS[code],
+            "status": _STATUS.get(code, "error"),
         }
         stdout.write(json.dumps(redact_obj(payload), sort_keys=True, indent=2) + "\n")
     stdout.flush()

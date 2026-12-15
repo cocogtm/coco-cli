@@ -159,6 +159,17 @@ def test_json_says_how_a_failed_answer_ended(ask, fake_ws, end, code, status) ->
     assert json.loads(out) == {"answer": "half", "conversationId": None, "files": [], "status": status}
 
 
+def test_json_after_a_protocol_error_keeps_its_exit_code(ask, fake_ws) -> None:
+    async def on_chat(ws, _frame: dict) -> None:
+        await ws.send(json.dumps({"type": "token", "content": "half"}))
+        await ws.send("{not json")
+
+    fake_ws.on_chat = on_chat
+    code, out, _err = ask("hello", "--json")
+    assert code == Exit.PROTOCOL
+    assert json.loads(out) == {"answer": "half", "conversationId": None, "files": [], "status": "error"}
+
+
 def test_no_json_when_no_message_was_sent(ask, backend) -> None:  # noqa: F811
     assert ask("hello", "--conversation", "nope", "--json")[:2] == (Exit.BACKEND, "")
 
@@ -205,6 +216,32 @@ def test_a_mode_that_cannot_be_saved_sends_nothing(ask, backend, fake_api) -> No
     assert code == Exit.BACKEND
     assert (out, backend.frames) == ("", [])
     assert "could not save the mode" in err
+
+
+@pytest.mark.parametrize("failure,code", [("auth", Exit.AUTH), ("server", Exit.BACKEND), ("timeout", Exit.TIMEOUT)])
+def test_a_mode_save_failure_keeps_its_exit_code(
+    ask, backend, fake_api, monkeypatch, failure, code  # noqa: F811
+) -> None:
+    from coco import repl as repl_mod
+
+    monkeypatch.setattr(repl_mod, "_LOAD_TIMEOUT", 0.3)
+    backend.saved["A"] = "ask"
+    read = backend.autonomy
+    answers = {"auth": (401, {"detail": "invalid token"}), "server": (500, {}), "timeout": None}
+
+    def put(req: dict) -> tuple[int, dict]:
+        if req["method"] != "PUT":
+            return read(req)
+        if answers[failure] is None:
+            time.sleep(1)
+            return 200, {}
+        return answers[failure]
+
+    fake_api.handlers["/api/conversations/A/autonomy"] = put
+    shown, out, err = ask("hello", "--conversation", "A", "--mode", "autonomous")
+    assert shown == code, err
+    assert (out, backend.frames) == ("", [])
+    assert "No message was sent." in err
 
 
 def test_a_file_that_cannot_be_attached_sends_nothing(ask, backend, fake_api, tmp_path) -> None:  # noqa: F811
