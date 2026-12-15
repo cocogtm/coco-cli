@@ -17,6 +17,9 @@ from coco.config import ConfigError, Exit
 from coco.output import err, out
 
 _PAGE = "<!doctype html><p>Signed in. You can close this tab.</p>"
+_WAITING = "Waiting for the browser. If it does not come back here, open the link again."
+_STOPPED = "stopped waiting; you are not signed in. Run `coco login` again."
+_SIGINT = 130
 
 
 def device_name() -> str:
@@ -117,6 +120,7 @@ def _browser_code(
             return None
         if opened is False:
             return None
+        err(_WAITING)
         deadline = time.monotonic() + timeout
         while server.code is None:
             remaining = deadline - time.monotonic()
@@ -204,14 +208,18 @@ def login(
     code_challenge = pkce.challenge(verifier)
     state = pkce.new_state()
     chosen = device_name() if name is None else name
-    if no_browser:
-        auth_code = _code_from_paste(app, code_challenge, state, chosen, prompt)
-    else:
-        waited = _browser_code(app, code_challenge, state, chosen, timeout, opener)
-        if waited is None:
+    try:
+        if no_browser:
             auth_code = _code_from_paste(app, code_challenge, state, chosen, prompt)
         else:
-            auth_code = waited
+            waited = _browser_code(app, code_challenge, state, chosen, timeout, opener)
+            if waited is None:
+                auth_code = _code_from_paste(app, code_challenge, state, chosen, prompt)
+            else:
+                auth_code = waited
+    except KeyboardInterrupt:  # one line, as `coco integrations connect`; nothing was saved
+        err(_STOPPED)
+        return _SIGINT
     if not isinstance(auth_code, str):
         return auth_code
     return _save_login(app, auth_code, verifier, chosen)

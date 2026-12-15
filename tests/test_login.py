@@ -420,3 +420,55 @@ def test_whoami_invalid_grant_survives_unwritable_creds_store(fake_api, cfg_home
     monkeypatch.setattr("coco.creds.delete", boom)
     assert whoami(app) == 2
     assert "coco login" in capsys.readouterr().err
+
+
+_WAITING = "Waiting for the browser. If it does not come back here, open the link again."
+_STOPPED = "stopped waiting; you are not signed in. Run `coco login` again."
+
+
+def test_the_wait_for_the_browser_says_what_to_do(fake_api, cfg_home, capsys) -> None:
+    def opener(url: str) -> bool:
+        query = parse_qs(urlsplit(url).query)
+        target = f"http://127.0.0.1:{query['port'][0]}/callback?code=C&state={quote(query['state'][0], safe='')}"
+        thread = threading.Thread(target=lambda: urllib.request.urlopen(target, timeout=8), daemon=True)
+        opener.thread = thread  # type: ignore[attr-defined]
+        thread.start()
+        return True
+
+    assert login(fake_api.url, opener=opener, timeout=8) == 0
+    opener.thread.join(timeout=8)  # type: ignore[attr-defined]
+    shown = capsys.readouterr()
+    assert _WAITING in shown.err
+    assert "/cli/authorize?" in shown.out
+
+
+def test_no_wait_text_when_no_browser_opened(fake_api, cfg_home, capsys) -> None:
+    assert login(fake_api.url, opener=lambda _url: False, prompt=lambda _p: "", timeout=1) != 0
+    assert _WAITING not in capsys.readouterr().err
+
+
+def test_ctrl_c_while_login_waits_is_one_line_and_exit_130(fake_api, cfg_home, capsys) -> None:
+    import os
+    import signal
+
+    def opener(_url: str) -> bool:
+        threading.Timer(0.3, lambda: os.kill(os.getpid(), signal.SIGINT)).start()
+        return True
+
+    assert login(fake_api.url, opener=opener, timeout=8) == 130
+    shown = capsys.readouterr()
+    assert shown.err.splitlines() == [_WAITING, _STOPPED]
+    assert "Traceback" not in shown.out + shown.err
+    assert load(fake_api.url) is None
+    assert not [row for row in fake_api.requests if row["path"] == "/api/auth/cli/token"]
+
+
+def test_ctrl_c_at_the_code_prompt_is_one_line_and_exit_130(fake_api, cfg_home, capsys) -> None:
+    def prompt(_text: str) -> str:
+        raise KeyboardInterrupt
+
+    assert login(fake_api.url, no_browser=True, prompt=prompt) == 130
+    shown = capsys.readouterr()
+    assert shown.err.splitlines() == [_STOPPED]
+    assert load(fake_api.url) is None
+

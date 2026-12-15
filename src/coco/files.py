@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import http.client
 import os
+import re
 import stat
 import urllib.error
 import urllib.parse
@@ -20,23 +22,41 @@ class AttachError(Exception):
     pass
 
 
+def attach_path(text: str) -> str:
+    """The path in `/attach <text>`: in quotes, as the Finder gives it (`My\\ file.csv`), or plain."""
+    text = text.strip()
+    if len(text) >= 2 and text[0] == text[-1] and text[0] in "'\"":
+        return text[1:-1]
+    return re.sub(r"\\(.)", r"\1", text)
+
+
+def _why(exc: OSError) -> str:
+    if exc.errno in (errno.ENOENT, errno.ENOTDIR):
+        return "no such file"
+    if exc.errno in (errno.EACCES, errno.EPERM):
+        return "no permission to read"
+    return "cannot read file"
+
+
 def read_csv(path: str) -> tuple[bytes, str]:
     """Return (bytes, basename) of a regular, non-symlink .csv no larger than the cap."""
     name = os.path.basename(path)
     if not name.lower().endswith(".csv"):
-        raise AttachError("only .csv files")
+        raise AttachError(f"only .csv files: {path}")
     try:
         if not stat.S_ISREG(os.lstat(path).st_mode):
-            raise AttachError("not a regular file")
+            raise AttachError(f"not a regular file: {path}")
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         with os.fdopen(fd, "rb") as handle:
             info = os.fstat(handle.fileno())
             if not stat.S_ISREG(info.st_mode):
-                raise AttachError("not a regular file")
+                raise AttachError(f"not a regular file: {path}")
             if info.st_size > MAX_BYTES:
                 raise AttachError("file too large (10 MiB max)")
             data = handle.read(MAX_BYTES + 1)
-    except (OSError, ValueError):
+    except OSError as exc:
+        raise AttachError(f"{_why(exc)}: {path}") from None
+    except ValueError:
         raise AttachError("cannot read file") from None
     if len(data) > MAX_BYTES:
         raise AttachError("file too large (10 MiB max)")

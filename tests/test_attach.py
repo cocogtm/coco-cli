@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
+
+import pytest
 
 CSV = b"email\na@example.com\n"
 JWT = "jwt2.payload.sig"
@@ -161,3 +164,61 @@ def test_queue_kept_when_chat_send_fails(cfg_home) -> None:
     repl.access = NoAuth()  # type: ignore[assignment]
     asyncio.run(repl._turn("hi"))
     assert repl.attachments and repl.attachments[0]["fileId"] == "F1"
+
+
+def _finder(path) -> str:
+    """The text that a drag from the Finder gives: a `\\` before each space or bracket, and a space at the end."""
+    return re.sub(r"([ ()'&])", r"\\\1", str(path)) + " "
+
+
+@pytest.mark.parametrize(
+    "typed",
+    [_finder, lambda p: f"'{p}'", lambda p: f'"{p}"', str],
+    ids=["finder", "single-quotes", "double-quotes", "plain"],
+)
+def test_attach_takes_a_path_from_the_finder_or_in_quotes(drive, fake_api, tmp_path, capsys, typed) -> None:
+    _wire(fake_api)
+    path = _csv(tmp_path, "My file (2).csv")
+    _c, frames, _p, _s = drive([], [], replies=0, mode=[f"/attach {typed(path)}"])
+    assert "attached: My file (2).csv (" in capsys.readouterr().out
+    chat = next(f for f in frames if f["type"] == "chat")
+    assert [item["displayName"] for item in chat["attachments"]] == ["My file (2).csv"]
+
+
+def test_a_path_that_cannot_be_read_says_why(drive, fake_api, tmp_path, capsys) -> None:
+    _wire(fake_api)
+    gone = tmp_path / "gone file.csv"
+    drive([], [], replies=0, mode=[f"/attach {_finder(gone)}", f"/attach '{gone}'", f"/attach {tmp_path}/x.txt"])
+    shown = capsys.readouterr().err
+    assert shown.count(f"cannot attach: no such file: {gone}") == 2
+    assert f"cannot attach: only .csv files: {tmp_path}/x.txt" in shown
+    assert _files(fake_api) == []
+
+
+@pytest.mark.parametrize(
+    ("typed", "path"),
+    [
+        ("/tmp/x/My\\ file.csv", "/tmp/x/My file.csv"),
+        ("/tmp/x/My\\ file.csv ", "/tmp/x/My file.csv"),
+        ("'/tmp/x/My file.csv'", "/tmp/x/My file.csv"),
+        ('"/tmp/x/My file.csv"', "/tmp/x/My file.csv"),
+        ("/tmp/x/My file.csv", "/tmp/x/My file.csv"),
+        ("/tmp/x/Bob's\\ file.csv", "/tmp/x/Bob's file.csv"),
+        ("/tmp/x/Bob's file.csv", "/tmp/x/Bob's file.csv"),
+        ("'/tmp/x/a.csv", "'/tmp/x/a.csv"),
+    ],
+)
+def test_the_path_is_read_as_a_shell_would_read_one_word(typed, path) -> None:
+    from coco import files
+
+    assert files.attach_path(typed) == path
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads every file")
+def test_a_file_without_read_permission_says_so(tmp_path) -> None:
+    from coco import files
+
+    path = _csv(tmp_path)
+    path.chmod(0)
+    with pytest.raises(files.AttachError, match=f"^no permission to read: {re.escape(str(path))}$"):
+        files.read_csv(str(path))

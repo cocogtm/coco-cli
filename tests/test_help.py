@@ -331,3 +331,13 @@ def test_whoami_json_without_a_profile_or_a_login(fake_api, cfg_home, capsys) ->
 def test_the_words_for_coco_are_those_of_the_web_app() -> None:
     source = Path(os.environ["COCO_WEB_REPO"]) / "cocoai-interface-main/src/components/ChatInput.tsx"
     assert tuple(re.findall(r"cmd: '(/[\w-]+)'", source.read_text())) == _COCO_WORDS
+
+
+
+def test_readme_names_the_mac_setting_for_option_enter() -> None:
+    from pathlib import Path
+
+    text = (Path(__file__).parent.parent / "README.md").read_text(encoding="utf-8")
+    assert "Use Option as Meta key" in text and "Terminal.app" in text
+    assert "Esc+" in text and "iTerm2" in text
+    assert "`\\` then Enter always works" in text
