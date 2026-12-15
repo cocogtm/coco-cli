@@ -79,7 +79,7 @@ _SCRAPE_WAIT = 180  # seconds: the server reads the website and extracts the pro
 _ROWS = (("company", "Company"), ("oneLiner", "What you do"), ("stage", "Stage"), ("hq", "HQ"),
          ("size", "Size"), ("icpGuess", "Who you sell to"))
 _SCHEME = re.compile(r"^[a-z][a-z0-9+.-]*://", re.IGNORECASE)
-_HOST = re.compile(r"[a-z0-9._~%:-]+")
+_BAD_HOST = re.compile(r"[\s<>^|\\\"`{}]")  # the URL parser of a browser refuses these in a host
 
 
 def _ipv4(host: str) -> str | None:
@@ -104,7 +104,7 @@ def public_website(raw: str) -> bool:
         parts.port  # noqa: B018 - a bad port is a bad address
     except ValueError:
         return False
-    if parts.scheme.lower() not in ("http", "https") or not _HOST.fullmatch(host):
+    if parts.scheme.lower() not in ("http", "https") or _BAD_HOST.search(host):
         return False
     if host in ("localhost", "0.0.0.0", "::1"):
         return False

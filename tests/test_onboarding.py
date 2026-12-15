@@ -411,14 +411,15 @@ def _scrape(_r) -> tuple[int, tuple[bytes, ...], dict]:
     return 200, (body,), {"Content-Type": "application/x-ndjson", "Content-Length": len(body)}
 
 
-@pytest.mark.parametrize("site", ["localhost", "10.1.2.3", "http://192.168.0.1", "ftp://acme.com"])
+@pytest.mark.parametrize("site", ["localhost", "10.1.2.3", "http://192.168.0.1", "ftp://acme.com", "127.1",
+                                  "acme com", "[fd00::1]"])
 def test_the_company_website_must_be_public(site) -> None:
     from coco import onboarding
 
     assert onboarding.public_website(site) is False
 
 
-@pytest.mark.parametrize("site", ["", "acme.com", "https://acme.com/about", "8.8.8.8"])
+@pytest.mark.parametrize("site", ["", "acme.com", "https://acme.com/about", "8.8.8.8", "münchen.de"])
 def test_a_public_or_blank_website_is_accepted(site) -> None:
     from coco import onboarding
 
@@ -450,6 +451,17 @@ def test_an_admin_of_a_new_company_fills_in_the_company_form_first(fake_ws, fake
     shown = capsys.readouterr()
     assert "Add the company name and describe what the company does" in shown.out + shown.err
     assert "/members" in shown.out
+
+
+def test_a_setup_card_that_cannot_be_shown_gives_the_link_and_the_prompt_back(
+    fake_ws, fake_api, cfg_home, capsys
+) -> None:
+    _NewUser(fake_ws, fake_api, [[_multi(choices=[])]])
+    _code, prompts = _run(fake_ws, fake_api, cfg_home, ["/quit"])
+    assert prompts == ["> "]
+    shown = capsys.readouterr()
+    assert "open in web to answer" in shown.out and "continue onboarding" in shown.err
+    assert [f["type"] for f in fake_ws.conns[-1]["frames"]] == ["session_ready", "cancel"]
 
 
 def test_a_workspace_member_waits_for_the_admin(fake_ws, fake_api, cfg_home, capsys) -> None:

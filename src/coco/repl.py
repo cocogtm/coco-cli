@@ -1578,6 +1578,10 @@ class Repl:
             gone.append(True)
         if replies is None:
             self._link(kind, frame)
+            if setup:  # the server waits for this answer: give the prompt back
+                err(onboarding.PAUSED)
+                self._cancelling = True
+                raise asyncio.CancelledError
             return
         run, state.approved_run = state.approved_run, None
         if run is not None and run[0] not in self._started_runs:
