@@ -237,13 +237,21 @@ def _provision(access: AccessToken, tool: Tool) -> int:
         return _SIGINT
 
 
-def _wait(access: AccessToken, tool: Tool, limit: float = 0, *, at_once: bool = False, later: str = _LATER) -> int:
-    """Look until the tool works: a connection that is present but broken is not the end."""
+def _wait(
+    access: AccessToken, tool: Tool, limit: float = 0, *, at_once: bool = False, later: str = _LATER,
+    stop=lambda: False,
+) -> int:
+    """Look until the tool works: a connection that is present but broken is not the end.
+
+    `stop()` true ends the wait without a word: its caller has gone (Ctrl-C in the chat).
+    """
     deadline, trouble = time.monotonic() + (limit or _WAIT), ""
     while (left := deadline - time.monotonic()) > 0:
         if not at_once:
             time.sleep(min(_EVERY, left))
         at_once = False
+        if stop():
+            return _SIGINT
         try:
             rows = [t for t in load(access) if t.name == tool.name]
         except ApiError as exc:  # the network can come back before the limit

@@ -144,6 +144,21 @@ def text_response_frame(card_id: str, question_id: str, answer: str) -> dict:
     return {"type": "text_response", "cardId": card_id, "questionId": question_id, "answer": answer}
 
 
+def multi_select_response_frame(
+    card_id: str, question_id: str, selected: list[str], primary: str | None = None
+) -> dict:
+    frame: dict = {
+        "type": "multi_select_response", "cardId": card_id, "questionId": question_id, "selectedIds": selected,
+    }
+    if primary:
+        frame["primaryId"] = primary
+    return frame
+
+
+def composite_response_frame(card_id: str, question_id: str, values: dict) -> dict:
+    return {"type": "composite_response", "cardId": card_id, "questionId": question_id, "values": values}
+
+
 def scrape_review_frame(card_id: str, profile: dict) -> dict:
     return {"type": "scrape_review", "cardId": card_id, "profile": profile}
 

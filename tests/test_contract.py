@@ -39,7 +39,7 @@ def test_server_kinds_are_all_classified() -> None:
     assert len(kinds) == len(set(kinds))
     handled = set(cards.HANDLERS)
     groups = [handled, set(cards.DISPLAY), set(cards.LINK_FIRST), set(reviews._PATHS)]
-    assert [len(g) for g in groups] == [9, 19, 2, 2]
+    assert [len(g) for g in groups] == [11, 19, 0, 2]
     assert set(reviews._PATHS) == ws_client.BOOTSTRAP_CARDS
     assert sum(len(g) for g in groups) == len(set().union(*groups))  # disjoint
     assert set(kinds) == set().union(*groups) | {"session"}
@@ -60,8 +60,11 @@ def test_cli_frames_exist_in_client_union() -> None:
             "text_response_frame": ("c", "q", "a"),
             "strategy_pick_frame": ("c", "o"),
             "scrape_review_frame": ("c", {}),
+            "multi_select_response_frame": ("c", "q", ["x"]),
+            "composite_response_frame": ("c", "q", {}),
         }[func.__name__]
         built.add(func(*sample)["type"])
     built.add("session_ready")
     assert built <= kinds
-    assert {"approval_response", "choice_response", "text_response", "strategy_pick", "scrape_review"} <= built
+    assert {"approval_response", "choice_response", "text_response", "strategy_pick", "scrape_review",
+            "multi_select_response", "composite_response"} <= built
