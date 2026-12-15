@@ -13,6 +13,18 @@ The PyPI package is `joinco`; the command is `coco`.
 
 Upgrade: `uv tool upgrade joinco` / `pipx upgrade joinco`. Uninstall: `uv tool uninstall joinco` / `pipx uninstall joinco`.
 
+## First start
+
+1. Run `coco login`. The browser opens; sign in there.
+2. Run `coco`. A new user first gets the setup questions of the web app (the onboarding). Answer them in the terminal:
+   - a choice: type its number;
+   - several choices: type the numbers, for example `1,3`, then the number of the main one when the card asks for it;
+   - a form: type each value; Enter skips a field that is optional;
+   - the CRM: HubSpot or Salesforce open the sign-in page in the browser (the link is also printed), and the CLI waits until the connection works. Coco CRM is set up at once. Skip makes no CRM call.
+
+   Each question shows `SETUP  question <n>`. The setup ends with `Onboarding complete` and the choice of a first strategy; then the chat opens. Ctrl-C pauses the setup; type `continue onboarding` at `>` to go on. The admin of a new company workspace first fills in the company form of `/company-setup` (name, website, goal, then a review of what Coco read on the website).
+3. Without a terminal (`coco ask`, a pipe) the CLI answers no setup question. It says so and prints the web link; `coco ask` then exits with 7.
+
 ## Commands
 
 - `coco login [--no-browser]` / `coco logout` / `coco whoami [--json]` - browser PKCE login, revoke, identity (name, email, company)

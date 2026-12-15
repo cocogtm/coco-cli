@@ -11,6 +11,7 @@ import json
 import math
 import re
 import urllib.parse
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from decimal import ROUND_DOWN, ROUND_HALF_UP, Decimal
 
@@ -20,12 +21,14 @@ from coco.output import out as _out
 from coco.ws_client import (
     approval_response_frame,
     choice_response_frame,
+    composite_response_frame,
+    multi_select_response_frame,
     scrape_review_frame,
     strategy_pick_frame,
     text_response_frame,
 )
 
-LINK_FIRST = frozenset({"multi_select_card", "composite_card"})  # the reviews: see reviews.py
+LINK_FIRST: frozenset[str] = frozenset()  # cards with a web link only; the reviews: see reviews.py
 INFO = frozenset({"crm_write_decision", "activity_event"})  # info only: nothing to answer
 DISPLAY = frozenset(
     {
@@ -100,6 +103,8 @@ class Turn:
     versions: dict[str, int] = field(default_factory=dict)
     linked: set[str] = field(default_factory=set)
     approved_run: tuple[str, str] | None = None  # (grant id, its chat): the REPL starts it after the turn
+    after: Callable[[Callable[[], bool]], None] | None = None  # runs after the reply is sent; gets "stop?"
+    setup: set[str] = field(default_factory=set)  # onboarding questions answered in this session
 
 
 def _s(value: object) -> str:
@@ -464,12 +469,16 @@ def _ids(*values: object) -> bool:
     return all(isinstance(v, str) and v for v in values)
 
 
-def choice_card(frame: dict, ask, st: Turn) -> list[dict] | None:
+def choice_card(frame: dict, ask, st: Turn, access=None) -> list[dict] | None:
     card, question = frame.get("cardId"), frame.get("question")
     if not isinstance(question, dict) or not _ids(card, question.get("id")):
         return None
     if card in st.answered:
         return []
+    if access is not None and card == "onboarding:q_crm_setup" and question["id"] == "q_crm_setup":
+        from coco import onboarding  # here: onboarding imports this module
+
+        return onboarding.crm_step(frame, ask, st, access)
     meta = (question.get("responseShape") or {}).get("metadata") or {}
     visible = meta.get("visibleChoiceIds")  # absent or empty: all choices
     shown = visible if isinstance(visible, list) and visible else None
@@ -550,17 +559,159 @@ def strategy_options(frame: dict, ask, st: Turn) -> list[dict] | None:
             out(f"     tradeoff: {_r(option['tradeoff'])}")
         if option.get("recommended"):
             out(f"     (recommended: {_r(option.get('whyRecommended'))})")
-    out("  0) something else   (Enter skips this card)")
+    optional = not card.startswith("onboarding:")  # the first strategy of the onboarding is not optional
+    out("  0) something else" + ("   (Enter skips this card)" if optional else ""))
     while True:
         answer = _read(ask, "pick: ")
-        if not answer:  # optional card: skip it so the answer behind it shows
+        if not answer and optional:  # skip it so the answer behind it shows
             st.answered.add(card)
             return []
         if (pick := _index(answer, 0, len(options))) is not None:
             break
     if pick == 0:
         return [strategy_pick_frame(card, CUSTOM, save=False, custom=_nonempty(ask, "your answer: "))]
-    return [strategy_pick_frame(card, options[pick - 1]["id"], save=False)]
+    # StrategyOptionsCard.tsx sends no `save` with a pick; the CLI sends it for the other cards (not changed here)
+    return [strategy_pick_frame(card, options[pick - 1]["id"], save=False if optional else None)]
+
+
+def _choices(items: object) -> list[dict]:
+    return [c for c in items if isinstance(c, dict) and _ids(c.get("id"))] if isinstance(items, list) else []
+
+
+def _menu(choices: list[dict]) -> None:
+    for number, choice in enumerate(choices, 1):
+        sub = f" - {_r(choice['sub'])}" if _s(choice.get("sub")) else ""
+        out(f"  {number}) {_r(choice.get('label'))}{sub}")
+
+
+def _whole(value: object) -> int | None:
+    """A count from the server, rounded up as the web card counts (a length against it); None: not set."""
+    return math.ceil(value) if _finite(value) else None
+
+
+def multi_select_card(frame: dict, ask, st: Turn) -> list[dict] | None:
+    """MultiSelectCard.tsx: at least minSelections, at most maxSelections, and the primary among them."""
+    card, question = frame.get("cardId"), frame.get("question")
+    if not isinstance(question, dict) or not _ids(card, question.get("id")):
+        return None
+    if card in st.answered:
+        return []
+    choices = _choices(question.get("choices"))
+    low = max(1, _whole(question.get("minSelections")) or 1)
+    high = _whole(question.get("maxSelections"))
+    high = high if high is not None and high > 0 else None
+    if not choices or low > min(len(choices), high or len(choices)):
+        return None  # nothing can be sent: the web link
+    out(_r(question.get("ask")))
+    many = len(choices) > 1 and (high is None or high > 1)
+    if many:
+        out("Select all that apply" if high is None else f"Select up to {high}")
+    _menu(choices)
+    while True:
+        words = [w for w in re.split(r"[\s,]+", _read(ask, "numbers, comma-separated: " if many else "number: ")) if w]
+        picks = [_index(word, 1, len(choices)) for word in words]
+        if not words or None in picks:
+            out(f"Type numbers from 1 to {len(choices)}.")
+            continue
+        selected = list(dict.fromkeys(choices[p - 1]["id"] for p in picks))
+        if len(selected) < low:
+            out(f"Pick at least {low}.")
+        elif high is not None and len(selected) > high:
+            out(f"Pick at most {high}.")
+        else:
+            break
+    primary = selected[0] if len(selected) == 1 else None
+    if question.get("primaryRequired") is not False and len(selected) > 1:
+        out(_r(question.get("primaryPrompt")) or "Which one is your dominant motion?")
+        among = [c for c in choices if c["id"] in selected]
+        _menu(among)
+        primary = among[_number(ask, "primary: ", 1, len(among)) - 1]["id"]
+    return [multi_select_response_frame(card, question["id"], selected, primary)]
+
+
+# Number() of JavaScript, less its blank and Infinity: those are not a value on the web card either
+_JS_NUMBER = re.compile(r"[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?|0[xX][0-9a-fA-F]+|0[oO][0-7]+|0[bB][01]+")
+
+
+def _js_number(text: str) -> int | float | None:
+    if not _JS_NUMBER.fullmatch(text):
+        return None
+    value = int(text, 0) if text[:2].lower() in ("0x", "0o", "0b") else float(text)
+    if not math.isfinite(value):
+        return None
+    if isinstance(value, float) and value.is_integer() and abs(value) < 2**53:
+        return int(value)  # JSON.stringify(12) is 12, not 12.0
+    return value
+
+
+def _shown(value: float) -> str:
+    return json.dumps(int(value) if float(value).is_integer() else value)
+
+
+def _field_value(field: dict, ask) -> str | int | float | None:
+    """One field of a form card; None leaves it out, as an empty optional field on the web card."""
+    required = field.get("required") is True
+    out(_r(field.get("label")) + ("" if required else " (optional)"))
+    for key, head in (("helpText", ""), ("placeholder", "for example: ")):
+        if _s(field.get(key)):
+            out(f"  ({head}{_r(field[key])})")
+    skip = "" if required else " (Enter skips)"
+    if field.get("type") == "binary":
+        options = _choices(field.get("options"))
+        _menu(options)
+        while True:
+            answer = _read(ask, f"choice{skip}: ")
+            if not answer and not required:
+                return None
+            if (pick := _index(answer, 1, len(options))) is not None:
+                return options[pick - 1]["id"]
+    if field.get("type") == "number":
+        low = field["min"] if _finite(field.get("min")) else None
+        high = field["max"] if _finite(field.get("max")) else None
+        while True:
+            answer = _read(ask, f"number{skip}: ")
+            if not answer:
+                if not required:
+                    return None
+                continue
+            value = _js_number(answer)
+            if value is not None and (low is None or value >= low) and (high is None or value <= high):
+                return value
+            if low is not None and high is not None:
+                out(f"Type a number from {_shown(low)} to {_shown(high)}.")
+            elif low is not None or high is not None:
+                out(f"Type a number, {_shown(low)} or more." if low is not None else
+                    f"Type a number, {_shown(high)} or less.")
+            else:
+                out("Type a number.")
+    while True:  # text, and each other type, as the text input of the web card
+        if field.get("multiline") is True:
+            rows: list[str] = []
+            while (row := _read(ask, "... (a lone . ends): ")) != ".":
+                rows.append(row)
+            answer = "\n".join(rows).strip()
+        else:
+            answer = _read(ask, f"answer{skip}: ")
+        if answer or not required:
+            return answer or None
+
+
+def composite_card(frame: dict, ask, st: Turn) -> list[dict] | None:
+    """CompositeCard.tsx: each field in turn, with the checks of the web form before the one send."""
+    card, question = frame.get("cardId"), frame.get("question")
+    if not isinstance(question, dict) or not _ids(card, question.get("id")):
+        return None
+    if card in st.answered:
+        return []
+    fields = [f for f in question.get("fields") or [] if isinstance(f, dict) and _ids(f.get("id"))]
+    if not fields or any(f.get("type") == "binary" and len(_choices(f.get("options"))) < 2 for f in fields):
+        return None  # isValidCompositeCard in messages.ts: the web app does not show it either
+    out(_r(question.get("ask")))
+    while True:
+        values = {f["id"]: value for f in fields if (value := _field_value(f, ask)) is not None}
+        if values:  # the web app sends no empty form
+            return [composite_response_frame(card, question["id"], values)]
+        out("Fill in at least one field.")
 
 
 def save_strategy(frame: dict, ask, st: Turn) -> list[dict] | None:
@@ -839,6 +990,8 @@ HANDLERS = {
     "choice_card": choice_card,
     "text_question": text_question,
     "strategy_options": strategy_options,
+    "multi_select_card": multi_select_card,
+    "composite_card": composite_card,
     "save_strategy": save_strategy,
     "strategy_draft": strategy_draft,
     "scrape_confirm": scrape_confirm,

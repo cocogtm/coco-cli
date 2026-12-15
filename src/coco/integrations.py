@@ -190,11 +190,16 @@ def _connect(access: AccessToken, args) -> int:
         return _SIGINT
 
 
-def _wait(access: AccessToken, tool: Tool) -> int:
-    """Look until the tool works: a connection that is present but broken is not the end."""
+def _wait(access: AccessToken, tool: Tool, stop=lambda: False) -> int:
+    """Look until the tool works: a connection that is present but broken is not the end.
+
+    `stop()` true ends the wait without a word: its caller has gone (Ctrl-C in the chat).
+    """
     deadline, trouble = time.monotonic() + _WAIT, ""
     while (left := deadline - time.monotonic()) > 0:
         time.sleep(min(_EVERY, left))
+        if stop():
+            return _SIGINT
         try:
             rows = [t for t in load(access) if t.name == tool.name]
         except ApiError as exc:  # the network can come back before the limit

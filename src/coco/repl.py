@@ -20,6 +20,7 @@ from coco import (
     herdr,
     integrations,
     models,
+    onboarding,
     pending,
     resources,
     reviews,
@@ -60,6 +61,7 @@ _DRAIN = 2  # seconds to wait for a cancel to be answered
 _RECENT = 10  # messages shown when a chat is opened, and chats in the picker
 _LOAD_TIMEOUT = 15  # seconds for the history or the chat list
 _MODE_WAIT = 3  # seconds the prompt waits for the mode, a token refresh included
+_SETUP_WAIT = 10  # seconds to wait for the first onboarding card after the connect
 
 # the server pushes these at connect, with no conversationId: never the answer to a chat
 _INTERRUPTED = "request interrupted; resend"
@@ -223,6 +225,7 @@ class Repl:
         self.refused = False  # a card was refused, or it needs a person (`coco ask` only)
         self.sent = False  # the chat frame of a turn went out
         self._ctrl_c = False  # Ctrl-C ended a wait before the first turn; `coco ask` then sends nothing
+        self._setup = False  # the onboarding is not finished: its cards come before the first `> `
 
     async def _prompt(self) -> str:
         """read_line on a daemon thread, so the loop keeps parsing the socket while the prompt waits."""
@@ -400,6 +403,9 @@ class Repl:
                 status = runner.run(self._startup_choices())
                 if status is not None:
                     return status
+                status = runner.run(self._startup_setup())
+                if status is not None:
+                    return status
                 status = runner.run(self._startup_connect())
                 if status is not None:
                     return status
@@ -414,6 +420,15 @@ class Repl:
                     return stop.code
                 if self.script is not None:
                     return self._answer_once(runner)
+                if self._setup and self._client is not None:
+                    try:
+                        status = runner.run(self._onboard())
+                    except _Stop as stop:
+                        return stop.code
+                    except KeyboardInterrupt:
+                        err(onboarding.PAUSED)
+                    if status is not None:
+                        return status
                 while True:
                     try:
                         if self._reported != "blocked":
@@ -695,6 +710,54 @@ class Repl:
             return Exit.AUTH if isinstance(exc, AuthError) else _exit_for(exc)
         return None
 
+    async def _startup_setup(self) -> int | None:
+        """As the web app at the start: the company form if needed, then the onboarding cards (COC-2420)."""
+        if not self.interactive or self.script is not None:
+            return None  # a card is never answered without a person; the card itself says so
+        try:
+            found = await self._load(lambda: onboarding.status(self.access, _LOAD_TIMEOUT), _LOAD_TIMEOUT)
+        except _Stop as stop:
+            return stop.code
+        except (ApiError, AuthError):
+            return None  # as the web app: a status that cannot be read counts as complete
+        if not found or found.get("onboardingComplete") is not False:
+            return None
+        if found.get("workspaceSetupPending") is True:
+            out(onboarding.MEMBER)
+            return None
+        if found.get("companyReviewed") is False:  # Layout.tsx sends this admin to /company-setup first
+            try:
+                await self._on_thread(lambda: onboarding.company_setup(self.access, self.read_line), idle=True)
+            except cards.Abort:
+                err(f"Company setup stopped. Run `coco` again, or finish it in the web: {self.app}/company-setup")
+                return Exit.OK
+            except InvalidGrant:
+                return await self._revoked(_EXPIRED)
+            except AuthError:
+                err(_REJECTED)
+                return Exit.AUTH
+        self._setup = True
+        return None
+
+    async def _onboard(self) -> int | None:
+        """The cards that the server sends after session_ready, before the first `> `: one turn with no message."""
+        client = self._client
+        try:
+            async with asyncio.timeout(_SETUP_WAIT):
+                while True:
+                    frame = await client.recv()
+                    if self._bootstrap_notice(frame):
+                        continue  # a review: asked after the turn
+                    if onboarding.is_card(frame):
+                        break
+                    if frame.get("type") == "error":
+                        err("error: " + cards._r(frame.get("message")))
+                        return None
+        except (TimeoutError, WsError, AuthRejected):
+            return None  # no card came: the chat opens; the first message reconnects, or ends a revoked login
+        out(onboarding.WELCOME)
+        return await self._turn("", first=frame)
+
     async def _startup_connect(self) -> int | None:
         """Best effort: keep auth exits, but let an unavailable backend wait for the first chat."""
         self._new_chat = self.conversation_id is None
@@ -722,8 +785,11 @@ class Repl:
         if first is not None:
             self._handle_close(*first)
 
-    async def _turn(self, text: str, failed: _FailedTurn | None = None) -> int | None:
-        """One turn; with `failed` the same turn again, as resendLastUserMessage of the web app."""
+    async def _turn(self, text: str, failed: _FailedTurn | None = None, first: dict | None = None) -> int | None:
+        """One turn; with `failed` the same turn again, as resendLastUserMessage of the web app.
+
+        With `first`, a card that came without a message: the turn sends nothing and starts with that card.
+        """
         self._failed = None  # as on the server: a new turn ends what could be retried
         if self._owed is not None or self._owed_first:
             # a cancelled turn's late complete would end this one on a reused socket: start on a fresh one
@@ -732,6 +798,8 @@ class Repl:
             self._owed, self._owed_first, self._resume = None, False, None
             await self._drop()
         frame = self._chat_frame(text) if failed is None else {**failed.frame, "retryTurnId": failed.turn_id}
+        if first is not None:
+            frame = {}
         if failed is not None and self.conversation_id:  # the first turn of a chat, which has an id by now
             frame.pop("startNew", None)
             frame["conversationId"] = self.conversation_id
@@ -739,12 +807,12 @@ class Repl:
         self._new_chat = bool(frame.get("startNew"))
         self._first_chat = self._new_chat
         self._streamed = False
-        self._turn_state = cards.Turn()
+        self._turn_state = cards.Turn(setup=self._turn_state.setup)
         self._cancelling = False
         self._sent_files = frame.get("attachments", [])
         self._left_chat = False
         self.answer, self.outcome = [], None
-        sent = False
+        sent = first is not None  # nothing to send, so nothing to send again
         self._side_effect = False
         self._expiries = self._unavailable = 0
         plain_drops = 0
@@ -771,7 +839,8 @@ class Repl:
                         self.attachments = []  # cleared only once the chat frame is out
                     self._started = True
                     self._new_chat = False
-                await self._read_until_end(resume_pending=resume_sent)
+                await self._read_until_end(resume_pending=resume_sent, first=first)
+                first = None
             except asyncio.CancelledError:
                 try:
                     return await self._on_cancel()
@@ -1159,13 +1228,16 @@ class Repl:
         return None
 
     async def _read_until_end(
-        self, *, resume_pending: bool = False, buffered_only: bool = False
+        self, *, resume_pending: bool = False, buffered_only: bool = False, first: dict | None = None
     ) -> bool:
         """Render frames to the turn's end; True when it ended, False when `buffered_only` ran dry."""
         while True:
-            if buffered_only and not self._client.buffered():
+            if first is not None:
+                frame, first = first, None
+            elif buffered_only and not self._client.buffered():
                 return False
-            frame = await self._client.recv()
+            else:
+                frame = await self._client.recv()
             if resume_pending:
                 resume_pending = False
                 message = frame.get("message")
@@ -1211,6 +1283,8 @@ class Repl:
                 self._announce()
                 self.outcome = "complete"
                 return True
+            if kind == "error" and onboarding.retry(frame, self._turn_state):
+                continue  # the server sends the card again
             if kind == "error":
                 self.outcome = "error"
                 message = frame.get("message")
@@ -1460,6 +1534,14 @@ class Repl:
         state = self._turn_state
         gone: list[bool] = []  # set on every exit from the await below: the worker never reads again
         ask = lambda prompt: self._ask(state, prompt, gone)
+        setup = onboarding.is_card(frame)
+        if setup and (not self.interactive or self.script is not None):  # the onboarding needs a person
+            self.refused = True
+            if "notty:onboarding" not in state.linked:
+                state.linked.add("notty:onboarding")
+                err(onboarding.no_terminal(self._card_url(frame)))
+            self._cancelling = True
+            raise asyncio.CancelledError  # _turn -> _on_cancel: the server waits for no answer then
         if not self.interactive and kind in cards.WRITE_CARDS:
             ask = cards.reject_all
             self.refused = True
@@ -1481,9 +1563,15 @@ class Repl:
         extra = {}
         if kind == "run_approval_needed":
             extra = {"api": self.access.request, "conversation_id": self.conversation_id}
+        elif kind == "choice_card":
+            extra = {"access": self.access}  # the CRM question of the onboarding uses the REST API
+        if setup and frame.get("cardId") not in state.answered:
+            out(onboarding.heading(frame, state))
         try:
             replies = await self._on_thread(lambda: cards.HANDLERS[kind](frame, ask, state, **extra))
         except cards.Abort:
+            if setup:
+                err(onboarding.PAUSED)
             self._cancelling = True
             raise asyncio.CancelledError from None  # _turn -> _on_cancel: one bounded cancel and drain
         finally:
@@ -1499,6 +1587,18 @@ class Repl:
             await self._client.send(reply)  # WsClosed lands in _turn -> _mid_turn_close
             state.answered.add(cards.reply_id(reply))
             state.pending.pop(cards.reply_id(reply), None)
+        if setup and replies:
+            state.setup.add(onboarding.question(frame))
+        after, state.after = state.after, None
+        if after is not None:  # a step in the browser, after the answer (the CRM sign-in)
+            stop: list[bool] = []
+            try:
+                await self._on_thread(lambda: after(lambda: bool(stop)))
+            except asyncio.CancelledError:
+                err(onboarding.PAUSED)
+                raise
+            finally:
+                stop.append(True)
         self._report("working")
 
     def _link(self, kind: str, frame: dict) -> None:

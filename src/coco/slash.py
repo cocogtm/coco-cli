@@ -35,6 +35,12 @@ _KEYS = {
     "Ctrl-C": "Stop the turn while Coco works. At the prompt: end the session.",
     "Ctrl-D": "End the session, on an empty line.",
 }
+_FIRST = (  # the onboarding (COC-2420)
+    "After `coco login`, `coco` first asks the setup questions (the onboarding). Then the chat opens.",
+    "Answer with the numbers of the list, for several choices for example 1,3.",
+    "Ctrl-C pauses the setup. To go on, type: continue onboarding",
+    "Without a terminal (`coco ask`, a pipe) the CLI answers no setup question and gives the web link.",
+)
 _RULE = """\
 A line that starts with / is a command and is never sent to Coco, also when it has a typing error.
 Two exceptions are sent: the words for Coco above, and a first word with a second / in it, such as
@@ -90,5 +96,9 @@ def help_text(columns: int = 0) -> str:
             else:
                 lines += wrap(text, f"  {left:<{width}}  ", " " * (width + 4))
         lines.append("")
+    lines += wrap("First start:", "", "")
+    for sentence in _FIRST:
+        lines += wrap(sentence, "  ", "    ")
+    lines.append("")
     fits = max(map(len, _RULE.splitlines())) <= columns
     return "\n".join([*lines, _RULE if fits else "\n".join(wrap(_RULE, "", ""))])
