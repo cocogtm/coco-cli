@@ -246,7 +246,7 @@ def _connect(access: AccessToken, name: str, stop) -> None:
         openpage.open_page(access.app, f"/integrations?connect={resources._quote(tool.name)}")
         err(f"Connect {tool.title} in the browser. If no browser opened, open the link above.")
         err(f"Waiting, at most {integrations._WAIT / 60:.0f} minutes. Ctrl-C stops the wait.")
-        integrations._wait(access, tool, stop)
+        integrations._wait(access, tool, stop=stop)
     except (ApiError, AuthError) as exc:
         err(f"Could not check the CRM: {exc}. `coco integrations connect {name}` connects it later.")
 
