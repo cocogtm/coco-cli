@@ -225,3 +225,30 @@ def test_wide_characters_count_two_columns() -> None:
     shown = Markdown(lambda: 20).feed("日本語 日本語 日本語 日本語\n")
     assert shown == "日本語 日本語 日本語\n日本語\n"
     assert all(_cells(line) <= 20 for line in shown.splitlines())
+
+
+def test_a_tool_line_in_a_code_block_keeps_the_block(terminal) -> None:
+    screen = terminal()
+    output.answer("```python\ndef f():\n", end="")
+    output.notice("tool_start", "> run_code")
+    output.answer("    return 1\n```\nNormal **text**\n", end="")
+    output.answer("", end="\n")
+    shown = screen.getvalue()
+    assert _visible(shown).splitlines()[:4] == ["  def f():", "> run_code", "      return 1", "Normal text"]
+    assert "\x1b[1mtext\x1b[22m" in shown
+
+
+def test_the_next_turn_starts_outside_a_code_block(terminal) -> None:
+    screen = terminal()
+    output.answer("```\nstopped code\n", end="")
+    output.end_answer()
+    output.answer("**new** answer\n", end="\n")
+    assert "\x1b[1mnew\x1b[22m answer" in screen.getvalue()
+
+
+def test_inline_code_keeps_its_spaces() -> None:
+    from coco.markdown import Markdown
+
+    shown = _visible(Markdown(lambda: 20).feed('Run `printf "a  b"` now and `x\ty` too\n'))
+    assert 'printf "a  b"' in shown and "x\ty" in shown
+    assert "\x00" not in shown and "\x01" not in shown

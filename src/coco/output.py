@@ -133,9 +133,9 @@ _answer: Markdown | None = None  # the answer that is formatted now; its unfinis
 
 def _break_line() -> None:
     """Start the next line when streamed text left the cursor mid-line (never a blank line)."""
-    global _midline, _answer
-    if _answer is not None:  # other output comes in the answer: show what waits first
-        rest, _answer = _answer.finish(), None
+    global _midline
+    if _answer is not None:  # other output comes in the answer: show what waits first, keep an open code block
+        rest = _answer.flush()
         if rest:
             sys.stdout.write(rest + "\n")
             sys.stdout.flush()
@@ -184,8 +184,10 @@ def answer(text: str, end: str = "\n") -> None:
 
 
 def end_answer() -> None:
-    """Show the rest of an answer that did not end, before the next turn."""
+    """Show the rest of an answer that did not end, before the next turn; the next answer starts afresh."""
+    global _answer
     _break_line()
+    _answer = None
 
 
 def err(text: str) -> None:

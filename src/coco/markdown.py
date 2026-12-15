@@ -30,6 +30,7 @@ _INLINE = re.compile(
     r"|\[(?P<label>[^\]]+)\]\((?P<url>[^)\s]+)\)"
 )
 _MIN_WIDTH = 20
+_SPACE, _TAB = "\x00", "\x01"  # spaces of inline code: never in clean text, so never split or joined
 
 
 def _cells(text: str) -> int:
@@ -47,7 +48,8 @@ def inline(text: str) -> str:
 
     def one(match: re.Match) -> str:
         if match["code"] is not None:
-            return f"{CODE}{match['code'].strip()}{CODE_OFF}"
+            code = match["code"].strip().replace(" ", _SPACE).replace("\t", _TAB)
+            return f"{CODE}{code}{CODE_OFF}"
         if match["bold"] is not None:
             return f"{BOLD}{inline(match['bold'])}{BOLD_OFF}"
         if match["italic"] is not None:
@@ -93,19 +95,24 @@ class Markdown:
         *lines, self._part = (self._part + text).split("\n")
         return "".join(self._line(self._safe(line)) for line in lines)
 
-    def finish(self) -> str:
-        """The rest: an open table and the unfinished line, with no line break at the end."""
+    def flush(self) -> str:
+        """An open table and the unfinished line, with no line break at the end; an open code block stays open."""
         part, self._part = self._part, ""
         shown = self._line(self._safe(part)) if part else ""
         shown += self._end_table()
-        self._fence = ""
         return shown.removesuffix("\n")
+
+    def finish(self) -> str:
+        """The rest of the answer, as `flush`; then the next text starts outside any block."""
+        shown = self.flush()
+        self._fence = ""
+        return shown
 
     def _columns(self) -> int:
         return max(self._width() or 80, _MIN_WIDTH)
 
     def _lines(self, lines: list[str]) -> str:
-        return "".join(line + "\n" for line in lines)
+        return "".join(line.replace(_SPACE, " ").replace(_TAB, "\t") + "\n" for line in lines)
 
     def _line(self, line: str) -> str:
         if self._fence:
