@@ -438,11 +438,17 @@ def test_ctrl_c_before_the_message_sends_nothing(fake_ws, fake_api, one_origin, 
     assert "Traceback" not in err
 
 
-def test_ctrl_c_stops_the_answer_with_130(fake_ws, fake_api, one_origin, cfg_home) -> None:  # noqa: F811
+@pytest.mark.parametrize("refused", [False, True], ids=["answer", "after-a-refused-card"])
+def test_ctrl_c_stops_the_answer_with_130(fake_ws, fake_api, one_origin, cfg_home, refused) -> None:  # noqa: F811
     async def on_cancel(ws, _frame: dict) -> None:
         await ws.send(json.dumps({"type": "cancelled"}))
 
-    _answer(fake_ws, {"type": "token", "content": "half"})
+    async def on_frame(ws, frame: dict) -> None:
+        if frame["type"] == "approval_response":
+            await ws.send(json.dumps({"type": "token", "content": "half"}))
+
+    _answer(fake_ws, _WRITE if refused else {"type": "token", "content": "half"})
+    fake_ws.on_frame = on_frame
     fake_ws.on_cancel = on_cancel
     save(one_origin, {"refreshToken": "coco_cli_RT"})
     env = {**os.environ, "COCO_APP_URL": one_origin, "PYTHONDONTWRITEBYTECODE": "1"}
@@ -452,7 +458,7 @@ def test_ctrl_c_stops_the_answer_with_130(fake_ws, fake_api, one_origin, cfg_hom
     )
     try:
         deadline = time.monotonic() + 15
-        while not _chats(fake_ws):
+        while not _chats(fake_ws) or (refused and len(_sent(fake_ws)) < 2):
             assert time.monotonic() < deadline, "the question was never sent"
             time.sleep(0.05)
         time.sleep(0.3)

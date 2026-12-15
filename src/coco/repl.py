@@ -549,12 +549,12 @@ class Repl:
             return _SIGINT
         if status is not None:
             return status
+        if by_user:  # Ctrl-C wins: also after a refused card, also when the end frame came anyway
+            return _SIGINT
         if self.refused:
             return Exit.REFUSED
         if self.outcome == "complete":
             return Exit.OK
-        if by_user:
-            return _SIGINT
         return Exit.BACKEND if self.outcome == "error" else Exit.STOPPED
 
     async def _script_turn(self, text: str) -> tuple[int | None, bool]:
