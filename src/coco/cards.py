@@ -15,6 +15,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from decimal import ROUND_DOWN, ROUND_HALF_UP, Decimal
 
+from coco import crmcard
 from coco.authapi import ApiError, AuthError
 from coco.output import clean, err, redact_approval
 from coco.output import out as _out
@@ -242,14 +243,45 @@ def _field(name: object, value: object, full: bool) -> list[str]:
     return _cut(f"  {name}: ", text, None if full else _MAX_VALUE)
 
 
+def _crm_lines(safe: dict, full: bool) -> list[str]:
+    """A Coco CRM write in the words of the web card; the exact request only on [v]iew or when unclear."""
+    crm = safe["cocoCrmWrite"]
+    view = crmcard.describe(crm)
+    limit = None if full else _MAX_VALUE
+    lines = _cut("", view.title, limit)
+    for name, value in _price(safe)[0]:
+        lines += _field(name, value, full)
+    for label, value in view.rows:
+        lines += _cut(f"  {label}: ", value, limit)
+    if view.notes:
+        lines += _cut("", " ".join(view.notes), limit)
+    for text in view.replacement:
+        lines += _cut("warning: ", text, None)
+    if full or not view.readable:
+        lines.append("Technical details:")
+        lines += _cut("  ", f"{_s(crm.get('operation'))} · {_s(crm.get('environment'))}", limit)
+        lines += _cut("  ", f"{_s(crm.get('method'))} {_s(crm.get('path'))}", limit)
+        if view.replacement:
+            omitted = crm.get("omittedFields")
+            names = ", ".join(map(str, omitted)) if isinstance(omitted, list) else "unknown"
+            lines += _cut("  Fields not sent: ", names, limit)
+        sent = json.dumps(crm.get("fields"), indent=2, ensure_ascii=False, default=str)
+        lines += _cut("  Exact fields sent: ", sent, limit)
+        lines.append("  Your approval is only for these fields and this record.")
+    return lines
+
+
 def _approval_lines(frame: dict, full: bool = False) -> list[str]:
     question = _classify(frame) == "clarify"
     lines = ["QUESTION" if question else f"APPROVAL  {redact_approval(_s(frame.get('toolName')))}"]
-    if _s(frame.get("description")):
-        lines.append(redact_approval(_s(frame["description"])))
     payload = frame.get("payload")
-    if isinstance(payload, dict):
-        safe = redact_approval(payload)
+    safe = redact_approval(payload) if isinstance(payload, dict) else None
+    if safe is not None and not question and isinstance(safe.get("cocoCrmWrite"), dict):
+        lines += _crm_lines(safe, full)  # its title takes the place of the description, as on the web
+        safe = None
+    elif _s(frame.get("description")):
+        lines.append(redact_approval(_s(frame["description"])))
+    if safe is not None:
         if _s(safe.get("type")):
             lines.append(f"type: {safe['type']}")
         fields, rest = _price(safe)
