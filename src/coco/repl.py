@@ -1684,7 +1684,7 @@ class Repl:
             for item in self.attachments:
                 out(f"queued: {filecmds.queued(item)}")
             return
-        self._upload(path)
+        self._upload(files.attach_path(path))  # only the typed /attach; `coco ask` gets the path from the shell
 
     def _upload(self, path: str) -> Exception | None:
         """Add a file of this computer to the next message; the error when it cannot be added."""

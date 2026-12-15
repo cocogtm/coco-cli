@@ -67,7 +67,7 @@ Upgrade: `uv tool upgrade joinco` / `pipx upgrade joinco`. Uninstall: `uv tool u
     | Key | What it does |
     |---|---|
     | Enter | Send the message, or answer the question. |
-    | `\` then Enter, or Alt+Enter | Start a new line in the message. |
+    | `\` then Enter, or Alt+Enter | Start a new line in the message. `\` then Enter always works. On a Mac, Alt+Enter is Option+Enter, and it starts a new line only when the terminal sends Option as Meta: in Terminal.app turn on "Use Option as Meta key" (Settings, Profiles, Keyboard); in iTerm2 set the Option key to "Esc+" (Settings, Profiles, Keys). Without this setting, Option+Enter can send the message. |
     | Left, Right, Home, End, Backspace, Delete | Move and correct. |
     | Up, Down | Move between the lines of a message, then through the messages and commands of this session. |
     | Ctrl-C | End the session at `> ` and at the chat list; cancel the turn while Coco works or asks (your next message stays in the same chat; if the server did not give the id of a new chat yet, the CLI says that a new chat starts); stop `/review`, `/download` and `/attach --library`. |
