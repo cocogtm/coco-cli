@@ -49,14 +49,14 @@ def _assert_revoked_exit(repl: Repl, url: str, capsys) -> None:
 
 
 def _sigint_after_first_token(monkeypatch) -> None:
-    real_out = repl_mod.out
+    real_out = repl_mod.answer  # the answer token goes through answer(), not out()
 
     def out_then_interrupt(text, **kwargs):
         real_out(text, **kwargs)
         if text == "hi ":
             os.kill(os.getpid(), signal.SIGINT)
 
-    monkeypatch.setattr(repl_mod, "out", out_then_interrupt)
+    monkeypatch.setattr(repl_mod, "answer", out_then_interrupt)
 
 
 @pytest.mark.parametrize("last", ["/quit", EOFError])
