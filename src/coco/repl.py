@@ -1579,7 +1579,7 @@ class Repl:
                 out(f"queued: {filecmds.queued(item)}")
             return
         try:
-            item = files.upload(self.access.app, self.access.get(), path)
+            item = files.upload(self.access.app, self.access.get(), files.attach_path(path))
         except (files.AttachError, AuthError, ApiError) as exc:
             err(f"cannot attach: {exc}")
             return
