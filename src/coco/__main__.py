@@ -8,6 +8,7 @@ import sys
 
 from coco import (
     __version__,
+    aiaccounts,
     ask,
     autonomy,
     commands,
@@ -65,6 +66,20 @@ def _write_parser(parent, name: str, text: str) -> argparse.ArgumentParser:
         help="do not ask first; works only without a terminal, for scripts",
     )
     return parser
+
+
+def _no_echo(parser: argparse.ArgumentParser):
+    """An error that does not repeat the arguments: one of them can be an API key."""
+
+    def error(_message: str):
+        parser.print_usage(sys.stderr)
+        parser.exit(
+            int(Exit.USAGE),
+            f"{parser.prog}: error: wrong arguments (not shown). The CLI asks for the key; "
+            "it is never an argument.\n",
+        )
+
+    return error
 
 
 def _version(text: str) -> int:
@@ -300,11 +315,40 @@ def build_parser() -> argparse.ArgumentParser:
         _write_parser(tools, "disconnect", "Disconnect a tool. Coco stops using it until you reconnect."),
     ):
         tool_parser.add_argument("name", help=_TOOL)
+
+    ai = _group(
+        sub, "ai-accounts",
+        "List, connect and remove your own AI accounts: ChatGPT, an OpenAI key, an Anthropic key. "
+        "Workspace AI accounts, for all members, stay in the web app (admins only): coco open account.",
+    )
+    _read_parser(ai, "list", "List your own AI accounts and their state, as on the web page.")
+    ai_connect = _command(
+        ai, "connect",
+        "Sign in with your ChatGPT account: the CLI prints a code and opens ChatGPT sign-in; "
+        "it waits until you approve, at most 15 minutes. Ctrl-C stops only the wait.",
+    )
+    ai_connect.add_argument("provider", choices=("chatgpt",), help="chatgpt")
+    ai_key = _command(
+        ai, "set-key",
+        "Save your own API key. The CLI asks for it on the terminal and does not show it; "
+        "it is never an argument.",
+    )
+    ai_key.add_argument("provider", choices=aiaccounts.KEY_NAMES, help="openai or anthropic")
+    ai_key.error = _no_echo(ai_key)  # a pasted key in a wrong place must not be printed back
+    ai_key.set_defaults(fail=ai_key.error)
+    ai_key.add_argument(
+        "--stdin", action="store_true", help="read the key from stdin (one line), for a script without a terminal"
+    )
+    ai_remove = _write_parser(ai, "remove", "Disconnect your own AI account. Coco stops using it.")
+    ai_remove.add_argument("provider", choices=aiaccounts.NAMES, help="chatgpt, openai or anthropic")
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    args, extra = parser.parse_known_args(argv)
+    if extra:  # as parse_args, but set-key does not print them
+        getattr(args, "fail", parser.error)("unrecognized arguments: " + " ".join(extra))
     if (args.cmd, getattr(args, "sub", None)) == ("tasks", "create"):
         if args.timezone is not None and args.repeat is None:
             args.fail("--timezone needs --repeat")
@@ -331,6 +375,8 @@ def main(argv: list[str] | None = None) -> int:
             return filecmds.run(app, args)
         if args.cmd == "integrations":
             return integrations.run(app, args)
+        if args.cmd == "ai-accounts":
+            return aiaccounts.run(app, args)
         repl = Repl(app, conversation=args.conversation, model=args.model, strategy=args.strategy)
         code = repl.run()
         if repl.prompt_blocked():
