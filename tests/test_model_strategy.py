@@ -183,6 +183,21 @@ def test_the_same_model_again_keeps_the_old_one_behind_it(coco) -> None:
     assert coco.sent("model") == [("one", EU), ("two", DEEP)]
 
 
+@pytest.mark.parametrize("word", ["default", "Default"])
+def test_default_removes_the_choice(coco, capsys, word) -> None:
+    coco.run(f"/model {DEEP}", "one", f"/model {word}", "two", "/model")
+    assert coco.sent("model") == [("one", DEEP), ("two", None)]
+    shown = capsys.readouterr()
+    assert shown.out.count("No model is chosen: Coco uses the model saved with this chat, or your default.") == 2
+    assert shown.err == ""
+
+
+def test_default_stays_after_a_refused_model(coco, capsys) -> None:
+    coco.refusals = [None, _NOT_ALLOWED]
+    coco.run(f"/model {DEEP}", "one", "/model default", f"/model {EU}", "two", "three")
+    assert coco.sent("model") == [("one", DEEP), ("two", EU), ("three", None)]
+
+
 def test_a_locked_model_is_not_set(coco, capsys) -> None:
     coco.run(f"/model {DEEP}", "/model claude opus 4.8", "one")
     shown = capsys.readouterr().err

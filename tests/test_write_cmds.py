@@ -282,3 +282,35 @@ def test_resume_encodes_id_and_posts_note(fake_api, cfg_home, capsys, monkeypatc
     assert REFRESH not in captured.out
     assert ACCESS not in captured.out
     assert cfg_home.is_dir()
+
+
+def _delete_chat(fake_api, capsys, monkeypatch, chat_id: str) -> str:
+    """The question of `coco chats delete`, answered with no."""
+    _sign_in(fake_api.url)
+    monkeypatch.setattr("builtins.input", lambda _prompt="": "n")
+    assert main(["chats", "delete", chat_id, "--app", fake_api.url]) == 0
+    assert _hits(fake_api, f"/api/conversations/{chat_id}") == []
+    return capsys.readouterr().err
+
+
+def test_delete_chat_asks_with_the_title(fake_api, cfg_home, capsys, monkeypatch) -> None:
+    rows = [{"session_id": f"C{n}", "preview": f"Chat {n}"} for n in range(201)]
+    rows[0]["preview"] = "Call\x1b[2J\nAda coco_cli_secret"
+
+    def page(req: dict) -> tuple[int, dict]:
+        query = dict(part.split("=") for part in req["path"].split("?")[1].split("&"))
+        start = int(query.get("offset", 0))
+        return 200, {"conversations": rows[start : start + int(query["limit"])]}
+
+    fake_api.handlers["/api/conversations"] = page
+    ask = lambda chat_id: _delete_chat(fake_api, capsys, monkeypatch, chat_id)
+    assert ask("C7").startswith("delete chat 'Chat 7' (C7)? [y/N] ")
+    assert ask("C200").startswith("delete chat 'Chat 200' (C200)? [y/N] ")  # not on the first page
+    assert ask("C999").startswith("delete chat C999? [y/N] ")
+    shown = ask("C0")
+    assert "Ada" in shown and "\x1b" not in shown and "coco_cli_secret" not in shown
+
+
+def test_delete_chat_without_a_list_asks_with_the_id(fake_api, cfg_home, capsys, monkeypatch) -> None:
+    fake_api.handlers["/api/conversations"] = lambda _req: (502, {"detail": "Failed to load conversations"})
+    assert _delete_chat(fake_api, capsys, monkeypatch, "C1").startswith("delete chat C1? [y/N] ")

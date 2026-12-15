@@ -20,6 +20,11 @@ _WRITES = {
     ("tasks", "create"),
     ("chats", "delete"),
 }
+_CLOSE = {  # words of the web app, the board statuses that the server refuses
+    "done": ("mark done", ("pending_decision", "in_progress", "failed", "cancelled")),
+    "decline": ("decline", ("in_progress", "failed", "completed")),
+}
+_MAX_CHATS = 200  # the most that the server lists at once
 _MIN_REF = 4
 _UUID_DIGITS = 32
 _REPEAT = (
@@ -100,6 +105,8 @@ def _run(access: AccessToken, args) -> int:
     if changing and strategies.unchanged(args):
         err("The schedule is already like this; nothing was changed.")
         writing = False
+    if args.cmd == "chats" and args.sub == "delete":
+        args.title = _chat_title(access, args.id)
     if writing:
         stopped = _confirm(args)
         if stopped is not None:
@@ -230,6 +237,22 @@ def _not_offered(args) -> str | None:
     repeating = own and task.get("isScheduled") is True
     if sub == "execute" and repeating:
         return f"'{_title(task)}' is a repeating task: it runs on its schedule, not by `execute`"
+    if sub in _CLOSE:
+        words, refused = _CLOSE[sub]
+        if not own or repeating or task.get("supportsLifecycleActions") is False:
+            text = f"you can {words} only your own tasks that do not repeat; '{_title(task)}' is not one"
+            stop = ". To stop it, use `coco tasks pause` or `coco tasks delete`"
+            return text + stop if repeating else text
+        status = task.get("boardStatus")
+        if status in refused:
+            return f"you cannot {words} '{_title(task)}': its status is {status.replace('_', ' ').capitalize()}"
+    if sub == "pause" and repeating:
+        state = task.get("scheduleState")
+        if "paused" in (state, task.get("boardStatus")):
+            return (f"the schedule of '{_title(task)}' is already paused. "
+                    "To start it again, use `coco tasks resume`")
+        if state not in (None, "scheduled") or task.get("scheduleEnabled") is False:
+            return f"the schedule of '{_title(task)}' is not active now, so it cannot be paused"
     if sub not in ("pause", "resume", "delete") or repeating:
         return None
     text = f"you can {sub} only your own repeating tasks; '{_title(task)}' is not one"
@@ -274,6 +297,24 @@ def recent_chats(access: AccessToken, limit: int, timeout: float) -> list[tuple[
             title = "(no title)" if title in ("", "-") else title
             chats.append((chat_id, f"{title}  ({_age(row.get('last_updated'))})"))
     return chats
+
+
+def _chat_title(access: AccessToken, chat_id: str) -> str:
+    """The title of one chat as in `coco chats list`; empty when the server does not list it."""
+    offset = 0
+    while True:
+        query = {"limit": _MAX_CHATS, "offset": offset}
+        try:
+            rows = _rows(access.request("GET", "/api/conversations", query=query), "conversations")
+        except ApiError:  # the id alone is enough to ask
+            return ""
+        for row in rows:
+            if isinstance(row, dict) and row.get("session_id") == chat_id:
+                title = _one_line(clean(redact_text(_cell(row, "preview"))))
+                return "" if title == "-" else title
+        if len(rows) < _MAX_CHATS:
+            return ""
+        offset += _MAX_CHATS
 
 
 def _age(value) -> str:
@@ -336,7 +377,7 @@ def _prompt(args) -> str:
     elif cmd == "tasks" and sub == "create":
         action, target = "create task", f"'{args.title}'"
     else:
-        action, target = "delete chat", args.id
+        action, target = "delete chat", f"'{args.title}' ({args.id})" if args.title else args.id
     return f"{action} {target}? [y/N] "
 
 

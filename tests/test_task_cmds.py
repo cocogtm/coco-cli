@@ -182,6 +182,65 @@ def test_a_repeating_task_cannot_be_executed(board) -> None:
     assert board.writes() == []
 
 
+@pytest.mark.parametrize("sub,words", [("done", "mark done"), ("decline", "decline")])
+def test_only_an_own_task_that_does_not_repeat_can_be_done_or_declined(board, sub, words) -> None:
+    board.tasks[0]["supportsLifecycleActions"] = False  # isBareTodo of the web app
+    for ref, title in ((DAILY, "Daily review"), (CRON, "Digest"), (OPEN, "Call Ada")):
+        code, out, err = board.run(sub, ref)
+        assert (code, out) == (1, "")
+        assert err.startswith(f"you can {words} only your own tasks that do not repeat; '{title}' is not one")
+        assert ("coco tasks pause" in err) == (ref == DAILY)
+        assert "[y/N]" not in err
+    assert board.writes() == []
+
+
+@pytest.mark.parametrize(
+    "sub,status,label",
+    [
+        ("done", "pending_decision", "Pending decision"), ("done", "in_progress", "In progress"),
+        ("done", "failed", "Failed"), ("done", "cancelled", "Cancelled"),
+        ("decline", "in_progress", "In progress"), ("decline", "failed", "Failed"),
+        ("decline", "completed", "Completed"),
+    ],
+)
+def test_a_status_that_the_server_refuses_is_refused_before_the_question(board, sub, status, label) -> None:
+    board.tasks[0]["boardStatus"] = status
+    code, out, err = board.run(sub, OPEN)
+    assert (code, out) == (1, "")
+    assert err == f"you cannot {sub.replace('done', 'mark done')} 'Call Ada': its status is {label}\n"
+    assert board.writes() == []
+
+
+@pytest.mark.parametrize("sub,status", [("decline", "pending_decision"), ("decline", "paused"), ("done", "paused")])
+def test_a_status_that_the_server_permits_is_asked(board, sub, status) -> None:
+    board.tasks[0]["boardStatus"] = status
+    assert board.run(sub, OPEN)[0] == 0
+    assert len(board.writes()) == 1
+
+
+@pytest.mark.parametrize(
+    "fields,reason",
+    [
+        ({"boardStatus": "paused"}, "is already paused. To start it again, use `coco tasks resume`"),
+        ({"boardStatus": "paused", "scheduleState": "paused", "scheduleEnabled": False},
+         "is already paused. To start it again, use `coco tasks resume`"),
+        ({"boardStatus": "in_progress", "scheduleState": "running", "scheduleEnabled": True},
+         "is not active now, so it cannot be paused"),
+        ({"scheduleState": "scheduled", "scheduleEnabled": False}, "is not active now, so it cannot be paused"),
+    ],
+)
+def test_only_an_active_schedule_can_be_paused(board, fields, reason) -> None:
+    board.tasks[2].update(fields)
+    assert board.run("pause", DAILY) == (1, "", f"the schedule of 'Daily review' {reason}\n")
+    assert board.writes() == []
+
+
+def test_an_active_schedule_is_paused(board) -> None:
+    board.tasks[2].update({"scheduleState": "scheduled", "scheduleEnabled": True})
+    assert board.run("pause", DAILY)[0] == 0
+    assert len(board.writes()) == 1
+
+
 # --- short ref -----------------------------------------------------------------------------
 
 

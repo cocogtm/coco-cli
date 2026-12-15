@@ -10,6 +10,7 @@ from coco.output import _num, _safe
 
 _OWN_ACCOUNT = re.compile(r"(?:codex|openai|anthropic):.")  # isByokModelId
 _EU, _PERSONAL = "eu", "your account"
+DEFAULT = "default"  # `/model default`: back to no choice
 NONE = "No model is chosen: Coco uses the model saved with this chat, or your default."
 # The server refuses these before the turn starts, so the message did not reach Coco.
 REFUSED = frozenset(

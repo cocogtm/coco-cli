@@ -12,7 +12,7 @@ import sys
 from pathlib import Path
 
 import pytest
-from test_line_editing import _ENTER, _Terminal
+from test_line_editing import _ENTER, _Terminal, terminal  # noqa: F401 - a fixture
 from test_mode import backend, chat  # noqa: F401 - fixtures
 from test_pty import one_origin  # noqa: F401 - a fixture
 
@@ -54,6 +54,20 @@ def test_help_is_printed_without_a_request(chat, backend, fake_ws, fake_api, cap
     for key in ("Alt+Enter", "Ctrl-C", "Ctrl-D"):
         assert key in shown[0]
     assert "/Users/me/file.csv" in shown[0]  # the rule, with its example
+
+
+@pytest.mark.parametrize("columns", [160, 120, 80, 60, 40])
+def test_help_wraps_between_words(terminal, columns) -> None:  # noqa: F811
+    terminal.resize(columns)
+    terminal.settle(0.7)
+    start = len(terminal.output)
+    terminal.type("/help", _ENTER)
+    terminal.wait_after(start, b"/api/v1")
+    terminal.settle()
+    text = terminal.output[start:].decode().replace("\r\n", "\n")
+    shown = re.search(r"Chat commands.*before\s+it\.", text, re.DOTALL)[0]
+    assert max(map(len, shown.split("\n"))) <= columns
+    assert shown.split() == slash.help_text().split()  # no word is cut
 
 
 # --- the rule: what is a command, and what goes to Coco ----------------------------------
@@ -172,7 +186,7 @@ def test_a_script_gets_only_the_mode_on_stderr(chat, backend, fake_api, capsys) 
 
 def test_the_first_screen_on_a_real_terminal(fake_ws, fake_api, one_origin, cfg_home) -> None:  # noqa: F811
     save(one_origin, {"refreshToken": "coco_cli_RT"})
-    terminal = _Terminal(one_origin)
+    terminal = _Terminal(one_origin)  # noqa: F811
     try:
         terminal.wait_for(b"| type /help")
         terminal.wait_for(b"> ")

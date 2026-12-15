@@ -27,7 +27,7 @@ from coco import (
 )
 from coco.authapi import AccessToken, ApiError, ApiTimeout, AuthError, InvalidGrant
 from coco.config import Exit
-from coco.output import describe, err, notice, out
+from coco.output import columns, describe, err, notice, out
 from coco.ws_client import (
     BOOTSTRAP_CARDS,
     AuthRejected,
@@ -69,6 +69,10 @@ _RETRY_GONE = (
     "sent. You can send the message again as a new one."
 )
 _RETRY_FLOOR = 60  # seconds of JWT left below which even an open retry gives its socket up
+_UNNAMED = (
+    "The server did not give the id of this chat, so your next message starts a new chat. "
+    "/chats lists this one if Coco saved it."
+)
 _LOST_CHAT = "session_not_found"  # the chat server does not know the id; it never started the turn
 _SIDE_EFFECT_KINDS = frozenset({"autonomous_action", "artifact_ready"})
 
@@ -408,7 +412,7 @@ class Repl:
                     if name == "/quit":
                         break
                     if name == "/help":
-                        out(slash.help_text())
+                        out(slash.help_text(columns()))
                         continue
                     if name == "/attach" and rest != "--library":
                         self._attach(rest)
@@ -434,7 +438,8 @@ class Repl:
                             elif name == "/model":
                                 if runner.run(self._model_command(rest or None)) and rest:
                                     (out if self.interactive else err)(
-                                        f"model: {self._model.label} (from your next message on)"
+                                        models.NONE if self._model is None
+                                        else f"model: {self._model.label} (from your next message on)"
                                     )
                             elif name == "/attach":
                                 runner.run(self._attach_from_library())
@@ -647,6 +652,9 @@ class Repl:
             self._owed, self._owed_first, self._resume = None, False, None
             await self._drop()
         frame = self._chat_frame(text) if failed is None else {**failed.frame, "retryTurnId": failed.turn_id}
+        if failed is not None and self.conversation_id:  # the first turn of a chat, which has an id by now
+            frame.pop("startNew", None)
+            frame["conversationId"] = self.conversation_id
         self._frame = frame
         self._new_chat = bool(frame.get("startNew"))
         self._first_chat = self._new_chat
@@ -867,8 +875,8 @@ class Repl:
         the next chat reconnects (and continues the last saved conversation).
         """
         err(_PARTLY_RAN if self._side_effect else _INTERRUPTED)
-        if not self.conversation_id and self._first_chat:
-            self._started = False  # resend must start a new conversation
+        if not isinstance(exc, LoginRevoked):
+            self._after_stop()
         if isinstance(exc, (LoginRevoked, TokenExpired, AuthUnavailable)):
             status = await self._on_auth_close(exc)
             if status is not None:
@@ -876,6 +884,16 @@ class Repl:
         self._resume = None
         await self._drop()  # the next chat's _open reconnects; a silent server never ends the REPL here
         return None
+
+    def _after_stop(self) -> None:
+        """A turn ended before its `complete`: say where the chat is, or that the next message starts another."""
+        self._announce()
+        if self.conversation_id or not self._first_chat:
+            return
+        self._started = False
+        err(_UNNAMED)
+        if self._sent_files:
+            err("The attached files went with the stopped message. To send them again: /attach")
 
     async def _refresh_if_low(self, floor: float) -> int | None:
         """Swap to a fresh JWT before the old one lapses: same refresh and resume as a 4401."""
@@ -992,8 +1010,7 @@ class Repl:
         except WsError as exc:
             err(str(exc))
             self._resume = None
-            if not self.conversation_id and self._first_chat:
-                self._started = False  # the next connection must start the conversation again
+            self._after_stop()
             await self._drop()  # frames still queued would answer the next chat
         self._absorb(self._client)  # a revoked close that landed with the answer ends the run
         return await self._revoked() if self._revoked_seen else None
@@ -1086,7 +1103,10 @@ class Repl:
                     out(content, end="")
                     self._streamed = True
                 continue
-            if kind == "container_session":
+            if kind == "container_session":  # before the first text: the chat of this turn, also a new one
+                chat_id = frame.get("session_id")
+                if isinstance(chat_id, str) and chat_id.strip():
+                    self.conversation_id = chat_id
                 continue
             if kind == "complete":
                 done = frame.get("conversationId")
@@ -1128,6 +1148,7 @@ class Repl:
                 self._owed = self.conversation_id  # server may still emit that turn's complete
                 self._owed_first = self.conversation_id is None
                 out("cancelled")
+                self._after_stop()
                 self._run_not_started()
                 return True
             if self._bootstrap_notice(frame):  # not this turn's
@@ -1440,6 +1461,9 @@ class Repl:
 
     async def _model_command(self, name: str | None) -> bool:
         """List the models, or set the one with this name for the next messages. False: nothing changed."""
+        if name is not None and name.casefold() == models.DEFAULT:
+            self._model = self._old_model = None
+            return True
         try:
             found = await self._load(lambda: models.lookup(self.access, _LOAD_TIMEOUT))
         except (ApiError, AuthError) as exc:

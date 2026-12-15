@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import re
 import sys
 
@@ -159,6 +160,14 @@ def err(text: str) -> None:
     stream.flush()
 
 
+def columns() -> int:
+    """The width of the terminal; 0 when stdout is not a terminal."""
+    try:
+        return os.get_terminal_size(sys.stdout.fileno()).columns
+    except (OSError, ValueError):
+        return 0
+
+
 def _text(value) -> str:
     return value if isinstance(value, str) and value else ""
 
@@ -180,6 +189,10 @@ def _size(value) -> str:
     if value < 1024 * 1024:
         return f"{value / 1024:.1f} KB"
     return f"{value / (1024 * 1024):.1f} MB"
+
+
+def balance(value: float) -> str:
+    return f"Available credits: {value:,}"
 
 
 def describe(frame: dict, web_url: str = "", command: str = "") -> str | None:
@@ -206,7 +219,7 @@ def describe(frame: dict, web_url: str = "", command: str = "") -> str | None:
         line = f"~{get('estimatedCredits')} credits"
         return f"{line}: {_safe(get('description'))}" if _safe(get("description")) else line
     if kind == "balance_update" and _num(get("balance")):
-        return f"Balance: {get('balance')} credits"
+        return balance(get("balance"))
     file = get("file")
     if kind == "artifact_ready" and isinstance(file, dict) and _safe(file.get("displayName")):
         meta = ", ".join(x for x in (_safe(file.get("kind")), _size(file.get("sizeBytes"))) if x)
@@ -222,7 +235,7 @@ def describe(frame: dict, web_url: str = "", command: str = "") -> str | None:
     if kind == "onboarding_complete" and _safe(get("tier")):
         credits = get("creditBalance")
         line = f"Onboarding complete: {_safe(get('tier'))}"
-        return f"{line}, {credits} credits" if _num(credits) else line
+        return f"{line}, {credits:,} credits" if _num(credits) else line
     if kind == "crm_write_decision" and get("state") in ("approved", "denied"):
         return f"CRM write {get('state')}"
     if kind == "activity_event" and _safe(get("title")):
