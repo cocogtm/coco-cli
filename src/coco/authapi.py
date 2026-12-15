@@ -182,8 +182,12 @@ def _post_json(
     allow_list: bool = False,
     timeout: float = 10,
     resource: bool = False,
+    lines: bool = False,
 ) -> dict | list:
-    """`resource` requests may surface the server's message; credential calls never do."""
+    """`resource` requests may surface the server's message; credential calls never do.
+
+    `lines`: the answer is one JSON value on each line (NDJSON); the result is their list.
+    """
     headers = {"Accept": "application/json"}
     data = None
     if body is not None:
@@ -227,6 +231,8 @@ def _post_json(
         raise ApiError("request failed") from None
     except (OSError, http.client.HTTPException):
         raise ApiError("request failed") from None
+    if lines:
+        return [_parse_body(line) for line in raw.splitlines() if line.strip()]
     if not raw.strip():
         return {}
     parsed = _parse_body(raw)
@@ -370,13 +376,14 @@ class AccessToken:
         *,
         query: dict | None = None,
         timeout: float = 10,
+        lines: bool = False,
     ) -> dict | list:
         url = _with_query(_join(self.app, path), query)
         bearer = self.get()
         try:
             return _post_json(
                 url, body, bearer, method=method, allow_list=True, timeout=timeout,
-                resource=True,
+                resource=True, lines=lines,
             )
         except AuthError as err:
             if err.status != 401 or isinstance(err, InvalidGrant):
@@ -384,5 +391,5 @@ class AccessToken:
             self._pull()
             return _post_json(
                 url, body, self._token, method=method, allow_list=True, timeout=timeout,
-                resource=True,
+                resource=True, lines=lines,
             )

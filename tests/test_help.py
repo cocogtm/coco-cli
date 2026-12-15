@@ -156,7 +156,8 @@ def test_the_start_line_needs_no_request_of_its_own(chat, backend, fake_api) -> 
     before: list[list[str]] = []
     chat(lambda: before.append([r["path"] for r in fake_api.requests]))
     beside = ("/pending", "/api/credits/")  # the review count and the balance run beside the prompt
-    own = [p for p in before[0] if not any(part in p for part in beside)]
+    setup = "/api/users/u-1/status"  # the onboarding check, before the connect, as the web app at the start
+    own = [p for p in before[0] if not any(part in p for part in beside) and p != setup]
     assert own == ["/api/auth/cli/refresh", "/api/settings/u-1"]
 
 

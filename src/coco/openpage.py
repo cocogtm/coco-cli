@@ -1,4 +1,4 @@
-"""Open a same-origin app page."""
+"""Open a same-origin app page, or the CRM with its sign-in link (`coco open crm`)."""
 
 from __future__ import annotations
 
@@ -26,7 +26,8 @@ _NAMES = (
     "relationships",
     "notifications",
 )
-PAGES = ", ".join(_NAMES)
+CRM = "crm"  # not a page of the web app: the server gives a sign-in link of the CRM
+PAGES = ", ".join((*_NAMES, CRM))
 ALIASES = {name: f"/{name}" for name in _NAMES}
 _SCHEME = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
 
@@ -48,6 +49,10 @@ def resolve(page: str) -> str:
 
 
 def open_page(app: str, page: str, opener=webbrowser.open) -> int:
+    if page == CRM:
+        from coco import integrations  # integrations imports this module
+
+        return integrations.open_crm(app, opener)
     try:
         path = resolve(page)
     except ValueError:

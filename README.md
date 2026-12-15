@@ -6,12 +6,24 @@ Terminal client for Coco, the GTM co-worker. Talks to the Coco backend over the 
 
 ```bash
 uv tool install joinco   # or: pipx install joinco
-uv tool install git+https://github.com/cocogtm/coco-cli@v0.1.1   # fallback, from git
+uv tool install git+https://github.com/cocogtm/coco-cli@v0.1.2   # fallback, from git
 ```
 
 The PyPI package is `joinco`; the command is `coco`.
 
 Upgrade: `uv tool upgrade joinco` / `pipx upgrade joinco`. Uninstall: `uv tool uninstall joinco` / `pipx uninstall joinco`.
+
+## First start
+
+1. Run `coco login`. The browser opens; sign in there.
+2. Run `coco`. A new user first gets the setup questions of the web app (the onboarding). Answer them in the terminal:
+   - a choice: type its number;
+   - several choices: type the numbers, for example `1,3`, then the number of the main one when the card asks for it;
+   - a form: type each value; Enter skips a field that is optional;
+   - the CRM: HubSpot or Salesforce open the sign-in page in the browser (the link is also printed), and the CLI waits until the connection works. Coco CRM is set up at once. Skip makes no CRM call.
+
+   Each question shows `SETUP  question <n>`. The setup ends with `Onboarding complete` and the choice of a first strategy; then the chat opens. Ctrl-C pauses the setup; type `continue onboarding` at `>` to go on. The admin of a new company workspace first fills in the company form of `/company-setup` (name, website, goal, then a review of what Coco read on the website).
+3. Without a terminal (`coco ask`, a pipe) the CLI answers no setup question. It says so and prints the web link; `coco ask` then exits with 7.
 
 ## Commands
 
@@ -86,6 +98,7 @@ Upgrade: `uv tool upgrade joinco` / `pipx upgrade joinco`. Uninstall: `uv tool u
   - `coco ask` never answers a card, also on a terminal. It refuses a write approval and the answer goes on. A question for a person (a choice, a text question, a run approval, a site check) stops the answer. In both cases the CLI prints the web link and the exit code is 7. Ctrl-C stops the answer (exit code 130).
 - `coco credits [--json]` - credit balance and billing link; `--json` also has the last 10 transactions
 - `coco open <page>` - open a Coco page in the browser (same-origin app paths only): `coco`, `chats`, `tasks`, `runs`, `dashboard`, `assets`, `insights`, `strategies`, `skills`, `integrations`, `account`, `marketplace`, `members`, `relationships`, `notifications`, or a path such as `/strategies/<id>`. An unknown page lists these names.
+- `coco open crm` - open your CRM / Database, signed in. The CLI asks the server for a sign-in link and opens it in the browser. The link is valid for 8 hours and works like a password, so the CLI does not print it. Only when no browser opens, the CLI prints the link with one warning line. CRM / Database must be connected first: `coco integrations connect crm`.
 - `coco strategies list [--status <status>] [--include-archived] | show <id> [--full] | runs <id> [--limit <n>] [--offset <n>] | versions <id> | run <id> | pause <id> [--reason <text>] [--note <text>] | resume <id> [--note <text>] | stop <id> | schedule <id> [--cron <expression>] [--scheduled-actions on|off] | rename <id> <name> | duplicate <id> | archive <id> | unarchive <id> | restore <id> <version>`
   - `<id>` is the id that `list` shows, or its first characters (at least 4). When several strategies match, the CLI lists them and changes nothing.
   - Each command that changes something names the strategy in its question. The CLI offers the same actions for a status as the web app:
@@ -137,6 +150,7 @@ Upgrade: `uv tool upgrade joinco` / `pipx upgrade joinco`. Uninstall: `uv tool u
   - `<name>` is the name that `list` shows first, or the display name, in any letter case. An unknown name lists the near ones.
   - `list` shows the name, the state, the display name, who can use the connection, and the reason when a tool needs attention. The states are those of the web app: `Working`, `Needs attention`, `Not connected`, and `Coming soon` for a tool that the server does not let you connect yet. `--json` has the same fields and nothing else of the server's answer.
   - `connect` prints the link of the connect page, opens it in the browser, and waits until the tool works, at most 10 minutes (then exit code 3). You sign in or type the key only in the browser. Ctrl-C ends the wait; you can still finish in the browser. Without a terminal it only prints the link.
+  - `connect crm` (or `connect coco_crm`) connects CRM / Database without the browser when the server offers it as self-serve: the same as "Use CRM / Database" in the web app. The server creates your CRM account; you type no token. The CLI waits until the tool works, at most 1 minute (then exit code 3), and prints the CRM account and CRM tenant. If the server refuses, the CLI prints its reason and exits with code 1. When CRM / Database is not self-serve for your account, `connect crm` opens the connect page as for the other tools.
   - `disconnect` removes only your own connection. A connection that is shared with your workspace stays; the CLI prints the link to the web app.
   - When a tool in a chat needs a new sign-in, the CLI names the command after the turn, for example `coco integrations connect gmail`.
 
