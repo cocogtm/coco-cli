@@ -7,6 +7,7 @@ import signal
 import sys
 import threading
 import urllib.parse
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from coco import (
@@ -121,6 +122,27 @@ _RETRY = object()  # a stale card reader released stdin without reading: the pro
 _PROMPT = "> "
 
 
+@dataclass(frozen=True)
+class Script:
+    """`coco ask`: one message with no prompt. `write` gets the answer text and nothing else."""
+
+    text: str
+    mode: str | None
+    attach: list[str]
+    write: Callable[[str, str], None]
+
+
+def _piped_line(prompt: str) -> str:
+    """`input` for piped stdin. The `> ` is not written, so stdout has only Coco's text."""
+    if prompt != _PROMPT:
+        sys.stderr.write(prompt)  # a card question: the person who watches a pipe still sees it
+        sys.stderr.flush()
+    line = sys.stdin.readline()
+    if not line:
+        raise EOFError
+    return line.removesuffix("\n")
+
+
 def _line_editor():
     """The line editor on a terminal; None for piped input, where one line stays one message."""
     if not sys.stdin.isatty() or sys.platform == "win32":
@@ -133,7 +155,7 @@ def _line_editor():
 class Repl:
     def __init__(
         self, app: str, *, conversation=None, read_line=None, access=None, interactive=None,
-        model: str | None = None, strategy: str | None = None,
+        model: str | None = None, strategy: str | None = None, script: Script | None = None,
     ) -> None:
         self.app = app
         self.conversation_id = conversation
@@ -142,7 +164,7 @@ class Repl:
         self._old_model: models.Model | None = None  # back to it when the server refuses the choice
         self._strategy: dict | None = None  # the server keeps none for a chat: it goes with each message
         self._editor = _line_editor() if read_line is None else None
-        self.read_line = read_line or self._editor or input
+        self.read_line = read_line or self._editor or (input if sys.stdin.isatty() else _piped_line)
         self.interactive = sys.stdin.isatty() if interactive is None else interactive
         self.access = access
         self._started = False
@@ -195,6 +217,10 @@ class Repl:
         self._balances = 0  # how many were seen: a lookup that was overtaken by a turn is old
         self._level = 0  # of the last balance (credits.level)
         self._warn = False  # the balance crossed a limit and the user is not told yet
+        self.script = script
+        self.answer: list[str] = []  # the answer text of the last turn
+        self.outcome: str | None = None  # how the last turn ended: complete, error or cancelled
+        self.refused = False  # a card was refused, or it needs a person (`coco ask` only)
 
     async def _prompt(self) -> str:
         """read_line on a daemon thread, so the loop keeps parsing the socket while the prompt waits."""
@@ -384,6 +410,8 @@ class Repl:
                         runner.run(self._show_mode(start=True))
                 except _Stop as stop:
                     return stop.code
+                if self.script is not None:
+                    return self._answer_once(runner)
                 while True:
                     try:
                         if self._reported != "blocked":
@@ -483,6 +511,42 @@ class Repl:
                     finally:
                         self._absorb(client)
         return code
+
+    def _answer_once(self, runner: asyncio.Runner) -> int:
+        """`coco ask`: the mode, the files and one message. The status says how the answer ended."""
+        script = self.script
+        try:
+            if script.mode is not None:
+                runner.run(self._mode_command(script.mode))
+                if self.mode != script.mode:
+                    err("No message was sent.")
+                    return Exit.BACKEND
+            for path in script.attach:
+                failed = self._upload(path)
+                if failed is not None:
+                    err("No message was sent.")
+                    if isinstance(failed, files.AttachError):
+                        return Exit.CONFIG
+                    return Exit.AUTH if isinstance(failed, AuthError) else _exit_for(failed)
+            status, by_user = runner.run(self._script_turn(script.text))
+        except _Stop as stop:
+            return stop.code
+        except KeyboardInterrupt:
+            return _SIGINT
+        if status is not None:
+            return status
+        if self.refused:
+            return Exit.REFUSED
+        if self.outcome == "complete":
+            return Exit.OK
+        if by_user:
+            return _SIGINT
+        return Exit.BACKEND if self.outcome == "error" else Exit.STOPPED
+
+    async def _script_turn(self, text: str) -> tuple[int | None, bool]:
+        """The turn, and whether Ctrl-C cancelled it (a card that stops the turn is not Ctrl-C)."""
+        status = await self._turn(text)
+        return status, asyncio.current_task().cancelling() > 0
 
     async def _load(self, fn, limit: float | None = None):
         """A blocking API call off the loop; Ctrl-C or `limit` ends the wait, not the session."""
@@ -663,6 +727,7 @@ class Repl:
         self._cancelling = False
         self._sent_files = frame.get("attachments", [])
         self._left_chat = False
+        self.answer, self.outcome = [], None
         sent = False
         self._side_effect = False
         self._expiries = self._unavailable = 0
@@ -1100,7 +1165,7 @@ class Repl:
             if kind == "token":
                 content = frame.get("content")
                 if isinstance(content, str):
-                    out(content, end="")
+                    self._say_answer(content, end="")
                     self._streamed = True
                 continue
             if kind == "container_session":  # before the first text: the chat of this turn, also a new one
@@ -1121,15 +1186,17 @@ class Repl:
                 self._owed_first = False
                 message = frame.get("message")
                 if not self._streamed and isinstance(message, str):
-                    out(message)
+                    self._say_answer(message)
                 else:
-                    out("")
+                    self._say_answer("")
                 conversation_id = frame.get("conversationId")
                 if isinstance(conversation_id, str):
                     self.conversation_id = conversation_id
                 self._announce()
+                self.outcome = "complete"
                 return True
             if kind == "error":
+                self.outcome = "error"
                 message = frame.get("message")
                 if message == _LOST_CHAT:
                     self._leave_lost_chat()
@@ -1145,6 +1212,7 @@ class Repl:
                     self._keep_failed(frame)
                 return True
             if kind == "cancelled":
+                self.outcome = "cancelled"
                 self._owed = self.conversation_id  # server may still emit that turn's complete
                 self._owed_first = self.conversation_id is None
                 out("cancelled")
@@ -1170,6 +1238,15 @@ class Repl:
                 notice(kind, describe(frame, self._card_url(frame), command))
             else:
                 self._link(kind, frame)
+
+    def _say_answer(self, text: str, end: str = "\n") -> None:
+        """Coco's answer: stdout in the chat; for `coco ask` the only text that reaches stdout."""
+        if text:
+            self.answer.append(text)
+        if self.script is None:
+            out(text, end=end)
+        else:
+            self.script.write(text, end)
 
     def _leave_lost_chat(self) -> None:
         """As the web app: forget the chat, so that the next message starts a new one."""
@@ -1369,10 +1446,19 @@ class Repl:
         ask = lambda prompt: self._ask(state, prompt, gone)
         if not self.interactive and kind in cards.WRITE_CARDS:
             ask = cards.reject_all
+            self.refused = True
             if f"notty:{kind}" not in state.linked:
                 state.linked.add(f"notty:{kind}")
                 out(f"approval needs an interactive terminal; rejected. open in web: "
                     f"{self._card_url(frame)}")
+        elif self.script is not None and kind == "strategy_options":
+            ask = lambda _prompt: ""  # an optional card: skipped, as Enter skips it
+        elif self.script is not None:  # never an answer from stdin: stop, and send the person to the web
+            self.refused = True
+            err(f"Coco asks a question that a script cannot answer; the answer stops here. "
+                f"open in web: {self._card_url(frame)}")
+            self._cancelling = True
+            raise asyncio.CancelledError  # _turn -> _on_cancel, as after Ctrl-C at a card
         if not self.interactive and kind in cards.INTERACTIVE_ONLY:
             out(f"this card needs an interactive terminal. open in web: {self._card_url(frame)}")
             return
@@ -1578,13 +1664,18 @@ class Repl:
             for item in self.attachments:
                 out(f"queued: {filecmds.queued(item)}")
             return
+        self._upload(path)
+
+    def _upload(self, path: str) -> Exception | None:
+        """Add a file of this computer to the next message; the error when it cannot be added."""
         try:
             item = files.upload(self.access.app, self.access.get(), path)
         except (files.AttachError, AuthError, ApiError) as exc:
             err(f"cannot attach: {exc}")
-            return
+            return exc
         self.attachments.append(item)
         out(f"attached: {item['displayName']} ({item['sizeBytes']} bytes)")
+        return None
 
     def _chat_frame(self, message: str) -> dict:
         extra: dict = {}

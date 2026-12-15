@@ -9,6 +9,7 @@ from urllib.parse import quote
 import pytest
 
 from coco.__main__ import main
+from coco.config import Exit
 from coco.creds import save
 
 OPEN = "todo:1a2b3c4d-0000-4000-8000-000000000001"
@@ -157,7 +158,7 @@ def test_a_status_that_does_not_permit_it_gives_the_sentence_of_the_server(
 def test_owner_takes_only_coco_or_user(board) -> None:
     with pytest.raises(SystemExit) as stopped:
         board.run("owner", OPEN, "ada")
-    assert stopped.value.code == 2
+    assert stopped.value.code == Exit.USAGE
     assert board.writes() == []
 
 
@@ -352,7 +353,7 @@ def test_create_repeat_says_the_time_zone_with_yes_too(board) -> None:
 def test_a_time_zone_without_repeat_is_a_usage_error(board, capsys) -> None:
     with pytest.raises(SystemExit) as stopped:
         _create(board, "--timezone", "Europe/Berlin")
-    assert stopped.value.code == 2
+    assert stopped.value.code == Exit.USAGE
     assert "--timezone needs --repeat" in capsys.readouterr().err
     assert board.writes() == []
 
