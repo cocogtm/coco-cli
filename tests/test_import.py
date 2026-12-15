@@ -12,4 +12,4 @@ def test_version_flag(capsys) -> None:
     with pytest.raises(SystemExit) as exc:
         main(["--version"])
     assert exc.value.code == 0
-    assert capsys.readouterr().out.strip() == "coco 0.1.1"
+    assert capsys.readouterr().out.strip() == "coco 0.1.2"

@@ -6,7 +6,7 @@ Terminal client for Coco, the GTM co-worker. Talks to the Coco backend over the 
 
 ```bash
 uv tool install joinco   # or: pipx install joinco
-uv tool install git+https://github.com/cocogtm/coco-cli@v0.1.1   # fallback, from git
+uv tool install git+https://github.com/cocogtm/coco-cli@v0.1.2   # fallback, from git
 ```
 
 The PyPI package is `joinco`; the command is `coco`.
