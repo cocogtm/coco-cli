@@ -255,6 +255,16 @@ def test_a_file_that_cannot_be_attached_sends_nothing(ask, backend, fake_api, tm
     assert not [r for r in fake_api.requests if r["path"].startswith("/api/files")]  # checked before uploads
 
 
+def test_a_path_from_the_shell_is_attached_as_it_is(ask, backend, fake_api, tmp_path) -> None:  # noqa: F811
+    _wire(fake_api)
+    path = tmp_path / "leads\\2026.csv"  # the shell already read the quotes: this backslash is part of the name
+    path.write_bytes(b"a\n1\n")
+    code, _out, err = ask("hello", "--attach", str(path))
+    assert code == Exit.OK, err
+    uploads = [r for r in fake_api.requests if r["path"] == "/api/files/uploads"]
+    assert [r["body"]["filename"] for r in uploads] == ["leads\\2026.csv"]
+
+
 @pytest.mark.parametrize("status,code", [(401, Exit.AUTH), (500, Exit.BACKEND)])
 def test_an_upload_that_fails_on_the_server_keeps_its_exit_code(
     ask, backend, fake_api, tmp_path, status, code  # noqa: F811
