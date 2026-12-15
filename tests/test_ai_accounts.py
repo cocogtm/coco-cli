@@ -7,8 +7,10 @@ The routes are those of the web page Account > AI accounts (PersonalAiAccounts.t
 from __future__ import annotations
 
 import base64
+import getpass
 import io
 import json
+import warnings
 from datetime import datetime
 
 import pytest
@@ -68,14 +70,14 @@ class _Accounts:
         self.slept.append(seconds)
         self.now[0] += seconds
 
-    def run(self, *argv: str, typed: str = "y\n", terminal: bool = True, key: str | BaseException = KEY):
+    def run(self, *argv: str, typed: str = "y\n", terminal: bool = True, key=KEY):
         self.monkeypatch.setattr("sys.stdin", (_Keyboard if terminal else io.StringIO)(typed))
 
         def getpass(prompt: str = "", stream=None) -> str:
             self.typed_keys.append(prompt)
             if isinstance(key, BaseException):
                 raise key
-            return key
+            return key() if callable(key) else key
 
         self.monkeypatch.setattr("coco.aiaccounts.getpass.getpass", getpass)
         try:
@@ -446,6 +448,17 @@ def test_an_empty_or_too_long_key_is_not_sent(accounts, typed) -> None:
     code, _out, err = accounts.run("set-key", "openai", key=typed)
     assert code == Exit.BACKEND
     assert "nothing was sent" in err
+    assert accounts.writes() == []
+
+
+def test_a_terminal_without_hidden_input_sends_nothing(accounts) -> None:
+    def echoed() -> str:  # getpass warns, then reads the key with echo
+        warnings.warn("Can not control echo on the terminal.", getpass.GetPassWarning, stacklevel=1)
+        return KEY
+
+    code, _out, err = accounts.run("set-key", "openai", key=echoed)
+    assert code == Exit.CONFIG
+    assert "without echo" in err
     assert accounts.writes() == []
 
 

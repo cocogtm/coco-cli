@@ -13,6 +13,7 @@ import re
 import sys
 import time
 import urllib.parse
+import warnings
 import webbrowser
 from dataclasses import dataclass
 from datetime import datetime
@@ -287,9 +288,14 @@ def _set_key(access: AccessToken, args) -> int:
         err(f"This replaces your {provider.label}" + (f" {_mask(old.last4)}." if old.last4 else "."))
     try:
         if terminal:
-            key = getpass.getpass(f"Paste your {provider.label} (it is not shown): ", stream=sys.stderr)
+            with warnings.catch_warnings():  # as login: getpass would read the key with echo
+                warnings.simplefilter("error", getpass.GetPassWarning)
+                key = getpass.getpass(f"Paste your {provider.label} (it is not shown): ", stream=sys.stderr)
         else:
             key = sys.stdin.readline()
+    except getpass.GetPassWarning:
+        err("cannot read the key without echo; nothing was sent")
+        return Exit.CONFIG
     except (KeyboardInterrupt, EOFError):
         err("stopped; nothing was sent")
         return _SIGINT
