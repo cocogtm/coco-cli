@@ -17,15 +17,17 @@ DIM, DIM_OFF = "\x1b[2m", "\x1b[22m"
 
 _ANSI = re.compile(r"\x1b\[[0-9;]*m")
 _FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
+_CLOSE = re.compile(r"^ {0,3}(`{3,}|~{3,})\s*$")
 _HEADING = re.compile(r"^ {0,3}#{1,6}\s+(.*?)(?:\s+#+)?\s*$")
 _RULE = re.compile(r"^ {0,3}([-*_])(?: *\1){2,} *$")
 _QUOTE = re.compile(r"^ {0,3}> ?(.*)$")
 _ITEM = re.compile(r"^(\s*)([-*+]|\d{1,9}[.)])\s+(.*)$")
 _SEPARATOR = re.compile(r"^\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?\s*$")
 _CELL = re.compile(r"(?<!\\)\|")
+_CODE_SPAN = re.compile(r"(`+)(.+?)\1")
+_KEPT = re.compile(r"\x02(\d+)\x03")  # a code span, kept out of the emphasis parser: never in clean text
 _INLINE = re.compile(
-    r"(?P<tick>`+)(?P<code>.+?)(?P=tick)"
-    r"|(?<!\*)\*\*(?![\s*])(?P<bold>.+?)(?<![\s*])\*\*(?!\*)"  # a run of 3 stars (a redacted value) stays
+    r"(?<!\*)\*\*(?![\s*])(?P<bold>.+?)(?<![\s*])\*\*(?!\*)"  # a run of 3 stars (a redacted value) stays
     r"|(?<![*\w])\*(?![\s*])(?P<italic>.+?)(?<![\s*])\*(?![*\w])"
     r"|\[(?P<label>[^\]]+)\]\((?P<url>[^)\s]+)\)"
 )
@@ -44,20 +46,26 @@ def _cells(text: str) -> int:
 
 
 def inline(text: str) -> str:
-    """Bold, italic, inline code and links; the markers themselves are dropped."""
+    """Bold, italic, inline code and links; the markers themselves are dropped. Code spans come first."""
+    codes: list[str] = []
+
+    def keep(match: re.Match) -> str:
+        codes.append(match[2].strip().replace(" ", _SPACE).replace("\t", _TAB))
+        return f"\x02{len(codes) - 1}\x03"
+
+    def emphasis(text: str) -> str:
+        return _INLINE.sub(one, text)
 
     def one(match: re.Match) -> str:
-        if match["code"] is not None:
-            code = match["code"].strip().replace(" ", _SPACE).replace("\t", _TAB)
-            return f"{CODE}{code}{CODE_OFF}"
         if match["bold"] is not None:
-            return f"{BOLD}{inline(match['bold'])}{BOLD_OFF}"
+            return f"{BOLD}{emphasis(match['bold'])}{BOLD_OFF}"
         if match["italic"] is not None:
-            return f"{ITALIC}{inline(match['italic'])}{ITALIC_OFF}"
-        label, url = inline(match["label"]), match["url"]
-        return label if _ANSI.sub("", label) == url else f"{label} ({url})"
+            return f"{ITALIC}{emphasis(match['italic'])}{ITALIC_OFF}"
+        label, url = emphasis(match["label"]), match["url"]
+        return label if _KEPT.sub(lambda m: codes[int(m[1])], label) == url else f"{label} ({url})"
 
-    return _INLINE.sub(one, text)
+    shown = emphasis(_CODE_SPAN.sub(keep, text))
+    return _KEPT.sub(lambda m: f"{CODE}{codes[int(m[1])]}{CODE_OFF}", shown)
 
 
 def wrap(text: str, width: int, first: str = "", rest: str = "") -> list[str]:
@@ -118,7 +126,8 @@ class Markdown:
 
     def _line(self, line: str) -> str:
         if self._fence:
-            if line.strip().startswith(self._fence) and not line.strip().strip(self._fence[0]):
+            close = _CLOSE.match(line)
+            if close and close[1][0] == self._fence[0] and len(close[1]) >= len(self._fence):
                 self._fence = ""
                 return ""
             return f"  {CODE}{line}{CODE_OFF}\n"

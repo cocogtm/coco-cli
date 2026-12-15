@@ -367,6 +367,7 @@ class Repl:
     def _finish(self, code: int) -> int:
         if self._editor is not None:
             self._editor.finish()  # first: the hint below needs a normal terminal
+        end_answer()  # an answer stopped by a second Ctrl-C still shows what came
         try:
             return self._finish_session(code)
         finally:

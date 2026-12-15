@@ -274,3 +274,29 @@ def test_a_heading_keeps_its_inline_code_and_bold() -> None:
     shown = Markdown(lambda: _WIDTH).feed("# Using `**kwargs` and **bold** here\n")
     assert "**kwargs" in shown and "Using" in shown
     assert shown.endswith("\x1b[1mbold\x1b[22m\x1b[1m here\x1b[22m\n")
+
+
+def test_a_code_span_inside_bold_keeps_its_stars() -> None:
+    from coco.markdown import Markdown
+
+    shown = Markdown(lambda: _WIDTH).feed("**Calculate `2**3` now** and `a*b*c`\n")
+    assert _visible(shown) == "Calculate 2**3 now and a*b*c\n"
+    assert shown.startswith("\x1b[1mCalculate \x1b[36m2**3\x1b[39m now\x1b[22m")
+
+
+def test_an_indented_fence_inside_code_is_code() -> None:
+    from coco.markdown import Markdown
+
+    shown = _visible(Markdown(lambda: _WIDTH).feed("```\n    ```\n    a  b\n```\nAfter **x**\n"))
+    assert shown.splitlines() == ["      ```", "      a  b", "After x"]
+
+
+def test_the_session_end_shows_a_waiting_answer_line(terminal, monkeypatch) -> None:
+    monkeypatch.setattr("coco.herdr.release", lambda: None)
+    screen = terminal()
+    output.answer("last line without a break", end="")
+    repl = Repl.__new__(Repl)
+    repl._editor = None
+    repl._finish_session = lambda code: code
+    assert repl._finish(0) == 0
+    assert _visible(screen.getvalue()) == "last line without a break\n"
