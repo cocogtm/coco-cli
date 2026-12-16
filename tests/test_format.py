@@ -366,3 +366,19 @@ def test_a_stopped_piped_answer_still_shows_its_open_line(capsys) -> None:
     output.answer("SECRET", end="")
     output.end_answer()
     assert capsys.readouterr().out == "half a line ***\n"
+
+
+@pytest.mark.parametrize(
+    "chunks",
+    [
+        ['{"session_token":\n"SECRET123"}\n'],
+        ['{"session_token": "SEC\n', 'RET123"}\nafter\n'],
+        ["Authorization:\n", "\n", "Bearer SECRET123\nafter\n"],
+    ],
+)
+def test_a_piped_answer_redacts_a_field_whose_value_is_on_the_next_line(chunks: list[str], capsys) -> None:
+    for chunk in chunks:
+        output.answer(chunk, end="")
+    output.answer("", end="\n")
+    shown = capsys.readouterr().out
+    assert "SECRET123" not in shown and "SEC" not in shown.replace("session_token", "")

@@ -499,3 +499,13 @@ def test_an_answer_that_stops_mid_line_shows_its_rest_redacted(ask, fake_ws) -> 
     _code, out, err = ask("hello")
     assert "TAIL" not in out + err
     assert out == "partial ***\n"
+
+
+def test_the_open_answer_line_comes_before_a_later_error(ask, fake_ws, monkeypatch) -> None:
+    both = io.StringIO()  # stdout and stderr in one stream, as on a terminal
+    _answer(fake_ws, {"type": "token", "content": "half a line"}, {"type": "error", "message": "boom"})
+    monkeypatch.setattr(sys, "stdout", both)
+    monkeypatch.setattr(sys, "stderr", both)
+    ask("hello")
+    shown = both.getvalue()
+    assert shown.index("half a line") < shown.index("error: boom")

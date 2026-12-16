@@ -7,6 +7,7 @@ import math
 import os
 import re
 import sys
+from collections.abc import Callable
 
 from coco import toolresult
 from coco.markdown import Markdown
@@ -17,6 +18,8 @@ _JWT = re.compile(r"eyJ[\w-]+\.[\w-]+\.[\w-]*")
 _AUTHORIZATION = re.compile(r"(?i)(Authorization:\s*)[^\n]*")
 _SESSION_JSON = re.compile(r'("session_token"\s*:\s*")[^"]*"')
 _SESSION_EQ = re.compile(r"(session_token=)\S+")
+# a field of _AUTHORIZATION or _SESSION_JSON whose value can still come after the line break
+_OPEN_FIELD = re.compile(r'(?:(?i:Authorization):\s*|"session_token"\s*:\s*(?:"[^"]*)?)\Z')
 
 
 def redact_text(text: str) -> str:
@@ -139,6 +142,9 @@ class Lines:
         if not end:
             head, brk, self._part = text.rpartition("\n")
             text = head + brk
+            if field := _OPEN_FIELD.search(text):  # its value is not here yet: keep its lines too
+                cut = text.rfind("\n", 0, field.start()) + 1
+                text, self._part = text[:cut], text[cut:] + self._part
         return clean(redact_text(text)) + end
 
     def flush(self) -> str:
@@ -150,6 +156,7 @@ class Lines:
 _midline = False  # streamed text left the cursor mid-line
 _answer: Markdown | None = None  # the answer that is formatted now; its unfinished line is not shown yet
 _plain = Lines()  # the answer when it is not formatted (a pipe, NO_COLOR, a dumb terminal)
+before_output: Callable[[], None] | None = None  # `coco ask`: shows the open line of its answer
 
 
 def _break_line() -> None:
@@ -160,6 +167,8 @@ def _break_line() -> None:
         if rest:
             sys.stdout.write(rest + "\n")
             sys.stdout.flush()
+    if before_output is not None:
+        before_output()
     rest = _plain.flush()  # other output comes in a plain answer: show its open line first
     if rest:
         sys.stdout.write(rest + "\n")

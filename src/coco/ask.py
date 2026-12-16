@@ -6,6 +6,7 @@ import contextlib
 import json
 import sys
 
+from coco import output
 from coco.config import Exit
 from coco.output import Lines, clean, err, redact_obj
 from coco.repl import Repl, Script
@@ -43,16 +44,24 @@ def run(app: str, args) -> int:
             stdout.flush()
             open_line[0] = not shown.endswith("\n")
 
+    def show_open_line() -> None:  # before a notice or an error, and at the end
+        rest = lines.flush()
+        if rest and not args.json:
+            stdout.write(rest)
+            stdout.flush()
+            open_line[0] = True
+
     repl = Repl(
         app, conversation=args.conversation, model=args.model, strategy=args.strategy, read_line=_no_input,
         interactive=False, script=Script(text, args.mode, args.attach or [], write),
     )
-    with contextlib.redirect_stdout(sys.stderr):  # mode, links, notices: everything but the answer
-        code = repl.run()
-    rest = lines.flush()  # an answer that stopped mid-line
-    if rest and not args.json:
-        stdout.write(rest)
-        open_line[0] = True
+    output.before_output = show_open_line
+    try:
+        with contextlib.redirect_stdout(sys.stderr):  # mode, links, notices: everything but the answer
+            code = repl.run()
+    finally:
+        output.before_output = None
+    show_open_line()  # an answer that stopped mid-line
     if open_line[0]:
         stdout.write("\n")
     if args.json and repl.sent:
