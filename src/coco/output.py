@@ -7,6 +7,7 @@ import math
 import os
 import re
 import sys
+from collections.abc import Callable
 
 from coco import toolresult
 from coco.markdown import Markdown
@@ -17,6 +18,8 @@ _JWT = re.compile(r"eyJ[\w-]+\.[\w-]+\.[\w-]*")
 _AUTHORIZATION = re.compile(r"(?i)(Authorization:\s*)[^\n]*")
 _SESSION_JSON = re.compile(r'("session_token"\s*:\s*")[^"]*"')
 _SESSION_EQ = re.compile(r"(session_token=)\S+")
+# a field of _AUTHORIZATION or _SESSION_JSON whose value can still come after the line break
+_OPEN_FIELD = re.compile(r'(?:(?i:Authorization):\s*|"session_token"\s*:\s*(?:"[^"]*)?)\Z')
 
 
 def redact_text(text: str) -> str:
@@ -127,8 +130,33 @@ def redact_obj(value):
     return value
 
 
+class Lines:
+    """Streamed plain text, cleaned and redacted per finished line: a secret split over two chunks is still found."""
+
+    def __init__(self) -> None:
+        self._part = ""  # text after the last line break, not shown yet
+
+    def feed(self, text: str, end: str = "") -> str:
+        """The finished lines; with `end`, also the open line and `end`."""
+        text, self._part = self._part + text, ""
+        if not end:
+            head, brk, self._part = text.rpartition("\n")
+            text = head + brk
+            if field := _OPEN_FIELD.search(text):  # its value is not here yet: keep its lines too
+                cut = text.rfind("\n", 0, field.start()) + 1
+                text, self._part = text[:cut], text[cut:] + self._part
+        return clean(redact_text(text)) + end
+
+    def flush(self) -> str:
+        """The open line, with no line break."""
+        part, self._part = self._part, ""
+        return clean(redact_text(part))
+
+
 _midline = False  # streamed text left the cursor mid-line
 _answer: Markdown | None = None  # the answer that is formatted now; its unfinished line is not shown yet
+_plain = Lines()  # the answer when it is not formatted (a pipe, NO_COLOR, a dumb terminal)
+before_output: Callable[[], None] | None = None  # `coco ask`: shows the open line of its answer
 
 
 def _break_line() -> None:
@@ -139,6 +167,13 @@ def _break_line() -> None:
         if rest:
             sys.stdout.write(rest + "\n")
             sys.stdout.flush()
+    if before_output is not None:
+        before_output()
+    rest = _plain.flush()  # other output comes in a plain answer: show its open line first
+    if rest:
+        sys.stdout.write(rest + "\n")
+        sys.stdout.flush()
+        _midline = False
     if _midline:
         _midline = False
         sys.stdout.write("\n")
@@ -166,11 +201,17 @@ def styled() -> bool:
 
 
 def answer(text: str, end: str = "\n") -> None:
-    """Coco's answer on stdout. On a terminal its markdown is formatted per finished line; else as `out`."""
+    """Coco's answer on stdout. On a terminal its markdown is formatted per finished line; else plain, per line."""
     global _answer, _midline
     if _answer is None:
         if not styled():
-            out(text, end=end)
+            if text and end:
+                _break_line()
+            shown = _plain.feed(text, end)
+            sys.stdout.write(shown)
+            sys.stdout.flush()
+            if shown:
+                _midline = not shown.endswith("\n")
             return
         _break_line()
         _answer = Markdown(lambda: columns(), lambda line: clean(redact_text(line)))

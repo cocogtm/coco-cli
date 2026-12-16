@@ -6,8 +6,9 @@ import contextlib
 import json
 import sys
 
+from coco import output
 from coco.config import Exit
-from coco.output import clean, err, redact_obj, redact_text
+from coco.output import Lines, clean, err, redact_obj
 from coco.repl import Repl, Script
 
 _NO_QUESTION = 'no question: type it after `coco ask` in quotes, or pipe it in: echo "..." | coco ask'
@@ -34,20 +35,33 @@ def run(app: str, args) -> int:
         return Exit.USAGE
     stdout = sys.stdout
     open_line = [False]
+    lines = Lines()  # redacted per line: a secret split over two chunks is still found
 
     def write(part: str, end: str) -> None:
-        shown = clean(redact_text(part)) + end
+        shown = lines.feed(part, end)
         if shown and not args.json:
             stdout.write(shown)
             stdout.flush()
             open_line[0] = not shown.endswith("\n")
 
+    def show_open_line() -> None:  # before a notice or an error, and at the end
+        rest = lines.flush()
+        if rest and not args.json:
+            stdout.write(rest)
+            stdout.flush()
+            open_line[0] = True
+
     repl = Repl(
         app, conversation=args.conversation, model=args.model, strategy=args.strategy, read_line=_no_input,
         interactive=False, script=Script(text, args.mode, args.attach or [], write),
     )
-    with contextlib.redirect_stdout(sys.stderr):  # mode, links, notices: everything but the answer
-        code = repl.run()
+    output.before_output = show_open_line
+    try:
+        with contextlib.redirect_stdout(sys.stderr):  # mode, links, notices: everything but the answer
+            code = repl.run()
+    finally:
+        output.before_output = None
+    show_open_line()  # an answer that stopped mid-line
     if open_line[0]:
         stdout.write("\n")
     if args.json and repl.sent:
