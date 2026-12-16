@@ -11,6 +11,16 @@ from types import GeneratorType
 import pytest
 
 
+@pytest.fixture(autouse=True)
+def no_herdr(monkeypatch):
+    """No test reports to the developer's own herdr pane: without these, herdr.report and release do nothing.
+
+    tests/test_herdr.py sets them again, with a fake `herdr` first on PATH.
+    """
+    monkeypatch.delenv("HERDR_ENV", raising=False)
+    monkeypatch.delenv("HERDR_PANE_ID", raising=False)
+
+
 class _Api:
     def __init__(self) -> None:
         self.requests: list[dict] = []

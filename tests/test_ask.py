@@ -482,3 +482,20 @@ def test_ctrl_c_stops_the_answer_with_130(fake_ws, fake_api, one_origin, cfg_hom
     assert out == "half\n"
     assert "cancel" in [f["type"] for f in _sent(fake_ws)]
     assert "Traceback" not in err
+
+
+def test_a_secret_split_over_two_chunks_is_redacted(ask, fake_ws) -> None:
+    tokens = ["key coco_cli_", "SECRET123 end\nnext coco_", "cli_TAIL"]
+    _answer(fake_ws, *({"type": "token", "content": token} for token in tokens), _DONE)
+    code, out, err = ask("hello")
+    assert code == Exit.OK, err
+    assert "SECRET123" not in out + err and "TAIL" not in out + err
+    assert out == "key *** end\nnext ***\n"
+
+
+def test_an_answer_that_stops_mid_line_shows_its_rest_redacted(ask, fake_ws) -> None:
+    tokens = ["partial coco_", "cli_TAIL"]
+    _answer(fake_ws, *({"type": "token", "content": token} for token in tokens), {"type": "error", "message": "boom"})
+    _code, out, err = ask("hello")
+    assert "TAIL" not in out + err
+    assert out == "partial ***\n"

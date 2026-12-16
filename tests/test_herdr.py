@@ -68,3 +68,11 @@ def test_herdr_inactive_without_env(
     assert not log.exists()
     herdr.report("bogus")
     assert not log.exists()
+
+
+def test_no_test_reaches_the_real_herdr() -> None:
+    """conftest takes the herdr env away: Repl.run() in a test never reports to the developer's pane."""
+    from coco import herdr
+
+    assert "HERDR_ENV" not in os.environ and "HERDR_PANE_ID" not in os.environ
+    assert herdr._pane_id() is None

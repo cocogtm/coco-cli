@@ -24,7 +24,7 @@ _QUOTE = re.compile(r"^ {0,3}> ?(.*)$")
 _ITEM = re.compile(r"^(\s*)([-*+]|\d{1,9}[.)])\s+(.*)$")
 _SEPARATOR = re.compile(r"^\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?\s*$")
 _CELL = re.compile(r"(?<!\\)\|")
-_CODE_SPAN = re.compile(r"(`+)(.+?)\1")
+_CODE_SPAN = re.compile(r"(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)")  # CommonMark: closes on a run of the same length
 _KEPT = re.compile(r"\x02(\d+)\x03")  # a code span, kept out of the emphasis parser: never in clean text
 _INLINE = re.compile(
     r"(?<!\*)\*\*(?![\s*])(?P<bold>.+?)(?<![\s*])\*\*(?!\*)"  # a run of 3 stars (a redacted value) stays

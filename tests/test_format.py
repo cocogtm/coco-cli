@@ -300,3 +300,69 @@ def test_the_session_end_shows_a_waiting_answer_line(terminal, monkeypatch) -> N
     repl._finish_session = lambda code: code
     assert repl._finish(0) == 0
     assert _visible(screen.getvalue()) == "last line without a break\n"
+
+
+# --- COC-2429: code spans next to longer backtick runs (CommonMark) ---------------------------
+
+
+@pytest.mark.parametrize(
+    ("text", "code"),
+    [
+        ("Type `` Use ``` to start `` now", "Use ``` to start"),
+        ("A ``` `` ``` span", "``"),
+        ("A `` foo ` bar `` span", "foo ` bar"),
+        ("`foo``bar``", "bar"),
+    ],
+)
+def test_a_code_span_closes_only_on_a_backtick_run_of_its_own_length(text: str, code: str) -> None:
+    from coco.markdown import CODE, CODE_OFF, Markdown
+
+    shown = Markdown(lambda: _WIDTH).feed(text + "\n")
+    assert f"{CODE}{code}{CODE_OFF}" in shown
+    assert shown.count(CODE) == 1
+
+
+@pytest.mark.parametrize("text", ["a ```foo`` stays", "`foo stays", "a `` b ` c"])
+def test_a_backtick_run_with_no_closing_run_of_its_length_stays_text(text: str) -> None:
+    from coco.markdown import CODE, Markdown
+
+    shown = Markdown(lambda: _WIDTH).feed(text + "\n")
+    assert shown == text + "\n" and CODE not in shown
+
+
+# --- COC-2429: a secret split over two chunks of a plain answer ------------------------------
+
+_SPLIT = ["key coco_cli_", "SECRET123 and more\n", "next coco_", "cli_TAIL"]
+
+
+def test_a_piped_answer_redacts_a_secret_split_over_two_chunks(fake_ws, fake_api, cfg_home, capsys) -> None:
+    _chat(fake_ws, fake_api, _SPLIT)
+    shown = capsys.readouterr().out
+    assert "SECRET123" not in shown and "TAIL" not in shown and "coco_cli_" not in shown
+    assert "key *** and more\nnext ***\n" in shown
+
+
+def test_a_no_color_answer_redacts_a_secret_split_over_two_chunks(
+    fake_ws, fake_api, cfg_home, terminal, monkeypatch
+) -> None:
+    screen = terminal()
+    monkeypatch.setenv("NO_COLOR", "1")
+    _chat(fake_ws, fake_api, _SPLIT)
+    shown = screen.getvalue()
+    assert "SECRET123" not in shown and "TAIL" not in shown and "coco_cli_" not in shown
+    assert "key *** and more\nnext ***\n" in shown
+
+
+def test_a_piped_answer_still_streams_each_finished_line(capsys) -> None:
+    output.answer("first line\nsecond coco_cli_", end="")
+    assert capsys.readouterr().out == "first line\n"  # shown now; the open line waits for its end
+    output.answer("SECRET rest", end="")
+    output.answer("", end="\n")
+    assert capsys.readouterr().out == "second *** rest\n"
+
+
+def test_a_stopped_piped_answer_still_shows_its_open_line(capsys) -> None:
+    output.answer("half a line coco_cli_", end="")
+    output.answer("SECRET", end="")
+    output.end_answer()
+    assert capsys.readouterr().out == "half a line ***\n"
