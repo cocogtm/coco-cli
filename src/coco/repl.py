@@ -739,6 +739,8 @@ class Repl:
             except AuthError:
                 err(_REJECTED)
                 return Exit.AUTH
+            # the form took the person's time, not the server's: the connect gets its own budget
+            self._startup_deadline = time.monotonic() + _STARTUP_BUDGET
         self._setup = True
         return None
 
