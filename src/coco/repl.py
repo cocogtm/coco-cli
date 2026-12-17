@@ -53,8 +53,6 @@ _REVOKED = "Your CLI login was revoked. Run `coco login`."
 _UNAVAILABLE = "login check unavailable; try again shortly"
 _IDLE_REFRESH = 600  # seconds of JWT left below which an idle session refreshes
 _SEND_REFRESH = 300  # ... and below which a chat is not sent on the old socket
-# ponytail: judgement number; a connection that lived this long and then hit an expiry earns a refresh
-_HEALTHY_CONNECTION = 30.0  # seconds
 _BACKOFF = (1, 2, 4)  # seconds before each retry after a 1011 `auth check unavailable`
 _SIGINT = 130
 _DRAIN = 2  # seconds to wait for a cancel to be answered
@@ -180,7 +178,6 @@ class Repl:
         self._streamed = False
         self._side_effect = False
         self._expiries = 0
-        self._connected_at: float | None = None
         self._unavailable = 0
         self._after_expiry = False
         self._revoked_seen = False  # sticky across client replacement
@@ -280,8 +277,10 @@ class Repl:
         """Run a blocking call on the daemon thread prompt_blocked() watches (card answers use it too).
 
         The wait also watches the socket: a v1.2 auth close reaches the one `_handle_close` while the
-        prompt is still blocked. At `> ` (idle) it reconnects or ends the run; at a card prompt only a
-        revoke ends it (the caller's `LoginRevoked` path), so no answer is sent after it.
+        prompt is still blocked. Only a revoke ends the run: at `> ` (idle) at once, at a card prompt
+        through the caller's `LoginRevoked` path, so no answer is sent after it. Every other close
+        (token expired, auth check unavailable, the server's idle timeout) is silent: the next chat
+        reconnects through `_open` (COC-2282), so an idle REPL never refreshes its login by itself.
         """
         loop = self._loop = asyncio.get_running_loop()
         fut: asyncio.Future = loop.create_future()
@@ -316,15 +315,11 @@ class Repl:
                     break
                 self._absorb(client)
                 found = client.close_error()
-                if found is None:  # a plain drop: the next turn reconnects, as before
-                    break
+                if not isinstance(found, LoginRevoked):
+                    break  # the next chat's _open reconnects, refreshes and resumes
                 if not idle:
-                    if isinstance(found, LoginRevoked):
-                        raise found
-                    break
-                status = await self._open()  # revoke -> exit, expired/unavailable -> reconnect + resume
-                if status is not None:
-                    raise _Stop(status)
+                    raise found
+                raise _Stop(await self._revoked())
             return await fut
         finally:
             if not fut.done():
@@ -1103,7 +1098,6 @@ class Repl:
         while True:
             try:
                 await self._client.connect(resume=resume, new_chat=new_chat)
-                self._connected_at = asyncio.get_running_loop().time()
                 self._resume_sent = resume is not None
                 self._after_expiry = False
                 early, self._client.early = self._client.early, []
@@ -1177,10 +1171,7 @@ class Repl:
         if self._revoked_seen:
             return await self._revoked()
         if isinstance(exc, TokenExpired):
-            born, self._connected_at = self._connected_at, None
-            if born is not None and asyncio.get_running_loop().time() - born >= _HEALTHY_CONNECTION:
-                self._expiries = 0  # it expired after a healthy life, not on the fresh token
-            self._expiries += 1
+            self._expiries += 1  # reset by each turn: only the next chat reconnects after an idle expiry
             if self._expiries >= 2:  # one refresh per close; keep the refresh token
                 await self._drop()
                 err(_REJECTED)
