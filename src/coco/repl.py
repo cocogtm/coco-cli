@@ -769,6 +769,8 @@ class Repl:
         # a new user stays in the onboarding chat: newChat would leave out its first-strategy card (COC-1887)
         self._new_chat = self.conversation_id is None and not self._setup
         try:
+            if self._ctrl_c:  # Ctrl-C already ended a wait of the start: the prompt comes at once
+                return None
             left = self._budget_left()
             if left is not None and left <= 0:
                 raise TimeoutError
@@ -783,7 +785,11 @@ class Repl:
         finally:
             self._new_chat = False
             self._startup_deadline = None  # later connects have the normal timeouts
-        await self._drop()
+        try:
+            await self._drop()
+            await asyncio.sleep(0)  # a Ctrl-C that came during blocking code lands here: never exit 130
+        except asyncio.CancelledError:
+            self._ctrl_c = True
         return Exit.AUTH if self._revoked_seen else None
 
     def _budget_left(self) -> float | None:

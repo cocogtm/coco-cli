@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import re
+import threading
 
 from websockets.asyncio.client import connect as ws_connect
 from websockets.exceptions import ConnectionClosed, InvalidHandshake, InvalidStatus
@@ -73,6 +74,34 @@ def classify_close(code: int | None, reason: str) -> WsError | AuthRejected | No
     if found is not None:
         found.close = (code, reason)  # type: ignore[union-attr]
     return found
+
+
+async def _off_loop(fn):
+    """Run a blocking call (the token refresh) on a daemon thread, so Ctrl-C and timeouts end the wait.
+
+    A daemon thread, not the default executor: asyncio.Runner waits for that one at exit (COC-2284).
+    """
+    loop = asyncio.get_running_loop()
+    fut: asyncio.Future = loop.create_future()
+
+    def deliver(setter, value) -> None:
+        if not fut.done():
+            setter(value)
+
+    def work() -> None:
+        try:
+            value = fn()
+        except BaseException as exc:  # noqa: BLE001 - goes back to the waiter
+            setter, value = fut.set_exception, exc
+        else:
+            setter = fut.set_result
+        try:
+            loop.call_soon_threadsafe(deliver, setter, value)
+        except RuntimeError:  # the loop is gone: nobody is waiting
+            pass
+
+    threading.Thread(target=work, daemon=True).start()
+    return await fut
 
 
 def build_ws_url(app: str) -> str:
@@ -211,8 +240,11 @@ class WsClient:
         self, resume: tuple[str, int] | None = None, new_chat: bool = False,
         token_timeout: float | None = None,
     ) -> None:
-        """`token_timeout` caps a token refresh, which blocks the loop (the startup budget)."""
-        token = self.access.get() if token_timeout is None else self.access.get(timeout=token_timeout)
+        """`token_timeout` caps a token refresh (the startup budget); it runs off the loop, so Ctrl-C ends it."""
+        access = self.access
+        token = await _off_loop(
+            access.get if token_timeout is None else lambda: access.get(timeout=token_timeout)
+        )
         if not isinstance(token, str) or _ACCESS_TOKEN.fullmatch(token) is None:
             raise AuthRejected()
         url = build_ws_url(self.app)

@@ -202,3 +202,64 @@ def test_a_stalled_backend_shows_the_prompt_within_the_startup_budget(
 
 def test_the_startup_budget_is_about_five_seconds():
     assert 0 < repl_mod._STARTUP_BUDGET <= 5
+
+
+
+@pytest.mark.parametrize("interactive", [False, True])
+def test_ctrl_c_during_the_startup_token_refresh_shows_the_prompt(
+    fake_ws, fake_api, cfg_home, monkeypatch, capsys, interactive
+):
+    """COC-2284: a Ctrl-C while the startup refresh is in flight shows `> ` at once, not exit 130.
+
+    Without a terminal the refresh is the synchronous one of the connect; with one it is the first
+    API read of the start (the onboarding status). The refresh then times out, as on a dead backend.
+    """
+    import os
+    import signal
+    import threading
+    import time
+
+    monkeypatch.setattr(repl_mod, "_STARTUP_BUDGET", 3.0)
+    save(fake_ws.url, {"refreshToken": "coco_cli_RT"})
+    refresh = fake_api.handlers["/api/auth/cli/refresh"]
+    stalled = threading.Event()
+    release = threading.Event()
+
+    def slow_refresh(req):
+        if not release.is_set():
+            stalled.set()
+            release.wait(10)  # longer than the budget: the refresh times out
+        return refresh(req)
+
+    fake_api.handlers["/api/auth/cli/refresh"] = slow_refresh
+    pressed: list[float] = []
+
+    def ctrl_c() -> None:
+        if stalled.wait(10):
+            time.sleep(0.2)
+            pressed.append(time.monotonic())
+            os.kill(os.getpid(), signal.SIGINT)
+
+    lines = iter(["hello", "/quit"])
+    waited: list[float] = []
+
+    def read_line(_prompt):
+        if not waited:
+            waited.append(time.monotonic() - pressed[0] if pressed else -1.0)
+            release.set()  # the backend is back for the first chat
+        return next(lines)
+
+    threading.Thread(target=ctrl_c, daemon=True).start()
+    repl = Repl(
+        fake_ws.url, read_line=read_line, access=AccessToken(fake_api.url, "coco_cli_RT"),
+        interactive=interactive,
+    )
+    try:
+        code = repl.run()
+    finally:
+        release.set()
+    assert code == Exit.OK  # not 130
+    assert waited and 0 <= waited[0] < 1.0, waited  # at once, not when the refresh gives up
+    chats = [f for c in fake_ws.conns for f in c["frames"] if f.get("type") == "chat"]
+    assert [f["message"] for f in chats] == ["hello"]  # the first chat connects lazily
+    assert load(fake_ws.url) is not None
