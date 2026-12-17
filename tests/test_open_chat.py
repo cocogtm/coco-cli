@@ -251,19 +251,19 @@ def test_a_dead_login_found_while_loading_ends_at_auth(chat, fake_ws, fake_api, 
 
 
 @pytest.mark.parametrize(
-    "reason,code,conns", [("CLI login revoked", Exit.AUTH, 1), ("Token expired", Exit.OK, 2)]
+    "reason,code", [("CLI login revoked", Exit.AUTH), ("Token expired", Exit.OK)]
 )
 def test_the_socket_is_watched_while_the_history_loads(
-    chat, fake_ws, fake_api, reason, code, conns
+    chat, fake_ws, fake_api, reason, code
 ) -> None:
-    """A revoke ends the run and an expiry reconnects, both before the slow answer arrives."""
+    """A revoke ends the run before the slow answer arrives; an expiry is silent (COC-2282)."""
     late = threading.Event()
     seen: list[int] = []
 
     def slow(_req: dict) -> tuple[int, dict]:
         fake_ws.close_all(4401, reason)
-        deadline = time.monotonic() + 5
-        while not late.is_set() and len(fake_ws.conns) < 2 and time.monotonic() < deadline:
+        deadline = time.monotonic() + 1
+        while not late.is_set() and time.monotonic() < deadline:
             time.sleep(0.01)
         seen.append(len(fake_ws.conns))
         return 200, _history(1)
@@ -276,6 +276,6 @@ def test_the_socket_is_watched_while_the_history_loads(
         late.set()
     assert result == code
     assert time.monotonic() - started < 4
-    assert len(fake_ws.conns) == conns
-    if conns == 2:
-        assert seen == [2]
+    assert len(fake_ws.conns) == 1  # the next chat reconnects, not the wait
+    if code == Exit.OK:
+        assert seen == [1]

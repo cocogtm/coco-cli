@@ -599,13 +599,15 @@ def test_a_revoke_at_a_card_prompt_sends_no_answer(terminal, fake_ws) -> None:
     assert _answers(fake_ws) == []
 
 
-def test_a_reconnect_while_the_user_types_keeps_the_text(terminal, fake_ws) -> None:
+def test_an_expiry_while_the_user_types_keeps_the_text(terminal, fake_ws) -> None:
+    """COC-2282: the expiry is silent; the chat itself reconnects when the line is sent."""
     terminal.type("half")
     terminal.settle()
     fake_ws.close_all(4401, "Token expired")
-    _until(lambda: len(fake_ws.conns) == 2)
-    terminal.settle()
+    terminal.settle(1.0)
+    assert len(fake_ws.conns) == 1  # no reconnect while the user types
     terminal.send(" done")
+    assert len(fake_ws.conns) == 2
     assert _chats(fake_ws) == ["half done"]
 
 
@@ -614,6 +616,8 @@ def test_an_error_while_the_user_types_restores_the_terminal(terminal, fake_ws) 
     terminal.settle()
     fake_ws.valid_tokens, fake_ws.close_reason = set(), "Token expired"  # the new token fails too
     fake_ws.close_all(4401, "Token expired")
+    terminal.settle()
+    terminal.type(_ENTER)  # the chat reconnects, and the server refuses the new token
     assert terminal.finish() == Exit.AUTH
     terminal.assert_restored()
     assert b"authentication rejected" in terminal.output
