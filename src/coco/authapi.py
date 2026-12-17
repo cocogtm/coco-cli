@@ -276,10 +276,11 @@ def exchange(app: str, code: str, verifier: str) -> dict:
     )
 
 
-def refresh(app: str, refresh_token: str) -> dict:
+def refresh(app: str, refresh_token: str, timeout: float = 10) -> dict:
     return _post_json(
         _join(app, "/api/auth/cli/refresh"),
         {"refreshToken": refresh_token},
+        timeout=timeout,
     )
 
 
@@ -334,8 +335,8 @@ class AccessToken:
         self._token: str | None = None
         self._expiry = 0.0
 
-    def _pull(self) -> None:
-        data = refresh(self.app, self.refresh_token)
+    def _pull(self, timeout: float = 10) -> None:
+        data = refresh(self.app, self.refresh_token, timeout)
         token = data.get("token")
         if not isinstance(token, str) or token == "":
             raise ApiError("invalid response")
@@ -360,10 +361,10 @@ class AccessToken:
         """Drop the cached access token so the next get() refreshes it."""
         self._token = None
 
-    def get(self) -> str:
+    def get(self, timeout: float = 10) -> str:
         now = self.clock()
         if self._token is None or self._expiry - now < 60:
-            self._pull()
+            self._pull(timeout)
         if self._token is None:
             raise ApiError("invalid response")
         return self._token

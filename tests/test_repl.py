@@ -303,7 +303,7 @@ def test_repl_rejects_malformed_access_token(fake_ws, fake_api, cfg_home, capsys
     secret = "bad token with spaces\n"
 
     class Access:
-        def get(self) -> str:
+        def get(self, timeout: float = 10) -> str:
             return secret
 
         def invalidate(self) -> None:

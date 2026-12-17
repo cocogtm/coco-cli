@@ -129,3 +129,76 @@ def test_startup_auth_failure_exits_without_reading_input(
     assert fake_ws.conns == []
     # Only a confirmed dead login is deleted, matching the existing _open policy.
     assert (load(fake_ws.url) is None) == (failure == "invalid_grant")
+
+
+_SLACK = 1.5  # seconds a loaded test host may add to the budget
+
+
+@pytest.mark.parametrize("stall", ["refresh", "open", "session", "unavailable"])
+def test_a_stalled_backend_shows_the_prompt_within_the_startup_budget(
+    fake_ws, fake_api, cfg_home, monkeypatch, stall
+):
+    """COC-2283: the startup connect has its own short budget; running out is a lazy connect."""
+    import asyncio
+    import threading
+    import time
+
+    budget = 1.0
+    monkeypatch.setattr(repl_mod, "_STARTUP_BUDGET", budget, raising=False)  # raising: RED on old code
+    save(fake_ws.url, {"refreshToken": "coco_cli_RT"})
+    release = threading.Event()
+    if stall == "refresh":
+        refresh = fake_api.handlers["/api/auth/cli/refresh"]
+
+        def slow_refresh(req):
+            release.wait(20)
+            return refresh(req)
+
+        fake_api.handlers["/api/auth/cli/refresh"] = slow_refresh
+    elif stall == "open":
+        connect = ws_client._NoRedirectConnect
+
+        async def hang_once(*args, **kwargs):
+            if not release.is_set():
+                await asyncio.sleep(60)
+            return await connect(*args, **kwargs)
+
+        monkeypatch.setattr(ws_client, "_NoRedirectConnect", hang_once)
+    elif stall == "session":
+        async def on_session(ws, _frame):
+            if len(fake_ws.conns) == 1:
+                return  # never answers session_ready
+            await ws.send('{"type": "session", "token": "S2"}')
+
+        fake_ws.on_session = on_session
+    else:
+        fake_ws.fail_connects = 50
+        fake_ws.close_code, fake_ws.close_reason = 1011, "auth check unavailable"
+
+    lines = iter(["hello", "/quit"])
+    waited: list[float] = []
+
+    def read_line(_prompt):
+        if not waited:
+            waited.append(time.monotonic() - started)
+            release.set()  # the backend is back for the first chat
+            fake_ws.fail_connects = 0
+        return next(lines)
+
+    repl = Repl(
+        fake_ws.url, read_line=read_line, access=AccessToken(fake_api.url, "coco_cli_RT"),
+        interactive=True,
+    )
+    started = time.monotonic()
+    try:
+        assert repl.run() == Exit.OK
+    finally:
+        release.set()
+    assert waited and waited[0] < budget + _SLACK, waited
+    chats = [f for c in fake_ws.conns for f in c["frames"] if f.get("type") == "chat"]
+    assert [f["message"] for f in chats] == ["hello"]  # the first chat connected lazily
+    assert load(fake_ws.url) is not None
+
+
+def test_the_startup_budget_is_about_five_seconds():
+    assert 0 < repl_mod._STARTUP_BUDGET <= 5

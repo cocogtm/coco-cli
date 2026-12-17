@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import base64
 import json
+import time
 
 import pytest
 from test_ask import _answer, _sent, ask  # noqa: F401 - a fixture
@@ -493,3 +494,34 @@ def test_a_workspace_member_waits_for_the_admin(fake_ws, fake_api, cfg_home, cap
     _code, prompts = _run(fake_ws, fake_api, cfg_home, ["/quit"])
     assert prompts == ["> "]
     assert "being set up by its admin" in capsys.readouterr().out
+
+
+def test_the_time_spent_in_the_company_form_is_not_part_of_the_startup_budget(
+    fake_ws, fake_api, cfg_home, monkeypatch, capsys
+) -> None:
+    """COC-2283 review: a person who takes longer than the budget still gets the onboarding connection."""
+    from coco import repl as repl_mod
+
+    monkeypatch.setattr(repl_mod, "_STARTUP_BUDGET", 0.5)
+    user = _NewUser(fake_ws, fake_api, [[_choice("q_onboarding_depth", "quick", "standard")], _HANDOFF],
+                    status={"companyReviewed": False})
+    fake_api.handlers["/api/users/u-1/onboarding/scrape"] = _scrape
+    fake_api.handlers["/api/users/u-1/onboarding/review"] = lambda _r: (200, {"ok": True})
+    save(fake_ws.url, {"refreshToken": "coco_cli_RT"})
+    answers = iter(["Acme", "acme.com", "Book 10 calls", "y", "", "We build rockets", "", "", "", "", "y",
+                    "1", "/quit"])
+    slow = [True]
+
+    def read_line(_prompt: str) -> str:
+        if slow:
+            slow.clear()
+            time.sleep(1.0)  # the person thinks about the company name: longer than the budget
+        try:
+            return next(answers)
+        except StopIteration:
+            raise EOFError from None
+
+    Repl(fake_ws.url, read_line=read_line, access=AccessToken(fake_api.url, "coco_cli_RT"), interactive=True).run()
+    assert user.answers and user.answers[0]["choiceId"] == "quick"
+    assert fake_ws.conns[0]["frames"][0] == {"type": "session_ready"}  # the onboarding chat, no newChat
+    assert "connection timed out" not in capsys.readouterr().err
