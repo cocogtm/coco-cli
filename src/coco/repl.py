@@ -6,6 +6,7 @@ import asyncio
 import signal
 import sys
 import threading
+import time
 import urllib.parse
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -60,6 +61,8 @@ _RECENT = 10  # messages shown when a chat is opened, and chats in the picker
 _LOAD_TIMEOUT = 15  # seconds for the history or the chat list
 _MODE_WAIT = 3  # seconds the prompt waits for the mode, a token refresh included
 _SETUP_WAIT = 10  # seconds to wait for the first onboarding card after the connect
+# the onboarding status and the connect before the first `> ` share it; then the first chat connects
+_STARTUP_BUDGET = 5.0  # seconds (COC-2283)
 
 # the server pushes these at connect, with no conversationId: never the answer to a chat
 _INTERRUPTED = "request interrupted; resend"
@@ -178,6 +181,7 @@ class Repl:
         self._streamed = False
         self._side_effect = False
         self._expiries = 0
+        self._startup_deadline: float | None = None  # time.monotonic() at the end of the startup budget
         self._unavailable = 0
         self._after_expiry = False
         self._revoked_seen = False  # sticky across client replacement
@@ -399,6 +403,7 @@ class Repl:
                 status = runner.run(self._startup_choices())
                 if status is not None:
                     return status
+                self._startup_deadline = time.monotonic() + _STARTUP_BUDGET
                 status = runner.run(self._startup_setup())
                 if status is not None:
                     return status
@@ -711,7 +716,9 @@ class Repl:
         if not self.interactive or self.script is not None:
             return None  # a card is never answered without a person; the card itself says so
         try:
-            found = await self._load(lambda: onboarding.status(self.access, _LOAD_TIMEOUT), _LOAD_TIMEOUT)
+            left = self._budget_left()  # a slow server costs the startup budget, not more
+            limit = _LOAD_TIMEOUT if left is None else max(min(_LOAD_TIMEOUT, left), 0.1)
+            found = await self._load(lambda: onboarding.status(self.access, limit), limit)
         except _Stop as stop:
             return stop.code
         except (ApiError, AuthError):
@@ -755,19 +762,32 @@ class Repl:
         return await self._turn("", first=frame)
 
     async def _startup_connect(self) -> int | None:
-        """Best effort: keep auth exits, but let an unavailable backend wait for the first chat."""
+        """Best effort within the startup budget: keep auth exits, but a slow or unavailable backend
+        waits for the first chat, which connects with the normal timeouts (COC-2283)."""
         # a new user stays in the onboarding chat: newChat would leave out its first-strategy card (COC-1887)
         self._new_chat = self.conversation_id is None and not self._setup
         try:
-            status = await self._open()
+            left = self._budget_left()
+            if left is not None and left <= 0:
+                raise TimeoutError
+            async with asyncio.timeout(left):
+                status = await self._open()
             if status is None or status == Exit.AUTH:
                 return status
+        except TimeoutError:
+            err("connection timed out")  # transient: the first chat connects again
         except (asyncio.CancelledError, KeyboardInterrupt):
             self._ctrl_c = True  # Ctrl-C during startup cancels only this connection attempt
         finally:
             self._new_chat = False
+            self._startup_deadline = None  # later connects have the normal timeouts
         await self._drop()
         return Exit.AUTH if self._revoked_seen else None
+
+    def _budget_left(self) -> float | None:
+        """Seconds left of the startup budget; None outside the startup."""
+        deadline = self._startup_deadline
+        return None if deadline is None else max(0.0, deadline - time.monotonic())
 
     def _handle_close(self, code: int | None, reason: str):
         """The one place a close is judged: a revoked login is remembered for every exit path."""
@@ -1097,7 +1117,10 @@ class Repl:
         attempt = 0
         while True:
             try:
-                await self._client.connect(resume=resume, new_chat=new_chat)
+                left = self._budget_left()  # the startup refresh blocks the loop: cap it to the budget
+                await self._client.connect(
+                    resume=resume, new_chat=new_chat, token_timeout=None if left is None else max(left, 0.1)
+                )
                 self._resume_sent = resume is not None
                 self._after_expiry = False
                 early, self._client.early = self._client.early, []

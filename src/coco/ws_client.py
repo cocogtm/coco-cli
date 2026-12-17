@@ -208,9 +208,11 @@ class WsClient:
         return ws.state.name != "OPEN"
 
     async def connect(
-        self, resume: tuple[str, int] | None = None, new_chat: bool = False
+        self, resume: tuple[str, int] | None = None, new_chat: bool = False,
+        token_timeout: float | None = None,
     ) -> None:
-        token = self.access.get()
+        """`token_timeout` caps a token refresh, which blocks the loop (the startup budget)."""
+        token = self.access.get() if token_timeout is None else self.access.get(timeout=token_timeout)
         if not isinstance(token, str) or _ACCESS_TOKEN.fullmatch(token) is None:
             raise AuthRejected()
         url = build_ws_url(self.app)
