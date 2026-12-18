@@ -276,7 +276,8 @@ class WsClient:
                 self.session_token, self.last_seq = resume
                 await self.send(resume_frame(resume[0], resume[1], new_chat))
                 return
-            await self.send({"type": "session_ready", **({"newChat": True} if new_chat else {})})
+            # prewarm: the server starts the workspace now, not at the first message.
+            await self.send({"type": "session_ready", "prewarm": True, **({"newChat": True} if new_chat else {})})
             async with asyncio.timeout(15):
                 while True:
                     frame = await self.recv()

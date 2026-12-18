@@ -372,7 +372,7 @@ def test_a_new_user_finishes_the_whole_onboarding_in_the_terminal(
         {"type": "strategy_pick", "cardId": "onboarding:first_strategy_options", "optionId": "s1"},
     ]
     assert [f["type"] for f in fake_ws.conns[-1]["frames"]].count("chat") == 0  # no message was needed
-    assert fake_ws.conns[-1]["frames"][0] == {"type": "session_ready"}  # no newChat: the onboarding chat
+    assert fake_ws.conns[-1]["frames"][0] == {"type": "session_ready", "prewarm": True}  # no newChat: the onboarding chat
     assert prompts[-1] == "> "  # the chat opens only after the onboarding
     shown = capsys.readouterr()
     text = shown.out + shown.err
@@ -523,5 +523,5 @@ def test_the_time_spent_in_the_company_form_is_not_part_of_the_startup_budget(
 
     Repl(fake_ws.url, read_line=read_line, access=AccessToken(fake_api.url, "coco_cli_RT"), interactive=True).run()
     assert user.answers and user.answers[0]["choiceId"] == "quick"
-    assert fake_ws.conns[0]["frames"][0] == {"type": "session_ready"}  # the onboarding chat, no newChat
+    assert fake_ws.conns[0]["frames"][0] == {"type": "session_ready", "prewarm": True}  # the onboarding chat, no newChat
     assert "connection timed out" not in capsys.readouterr().err

@@ -15,9 +15,9 @@ from coco.repl import Repl
 @pytest.mark.parametrize(
     "conversation,commands,ready,chat",
     [
-        (None, [], {"type": "session_ready", "newChat": True}, {"startNew": True}),
-        ("C9", [], {"type": "session_ready", "newChat": True}, {"conversationId": "C9"}),
-        (None, ["/open C9"], {"type": "session_ready", "newChat": True},
+        (None, [], {"type": "session_ready", "prewarm": True, "newChat": True}, {"startNew": True}),
+        ("C9", [], {"type": "session_ready", "prewarm": True, "newChat": True}, {"conversationId": "C9"}),
+        (None, ["/open C9"], {"type": "session_ready", "prewarm": True, "newChat": True},
          {"conversationId": "C9"}),
     ],
 )
@@ -99,7 +99,7 @@ def test_startup_failure_prompts_and_first_chat_connects_lazily(
     assert repl.run() == Exit.OK
     assert prompted
     assert fake_ws.conns[-1]["frames"] == [
-        {"type": "session_ready", "newChat": True},
+        {"type": "session_ready", "prewarm": True, "newChat": True},
         {"type": "chat", "message": "hello", "startNew": True},
     ]
     assert "hi there" in capsys.readouterr().out
