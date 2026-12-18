@@ -1,6 +1,6 @@
 [project]
 name = "joinco"
-version = "0.1.3"
+version = "0.1.4"
 description = "Terminal client for Coco"
 readme = "README.md"
 license = "MIT"
