@@ -38,6 +38,7 @@ Upgrade: `uv tool upgrade joinco` / `pipx upgrade joinco`. Uninstall: `uv tool u
   - `/attach <file.csv>` adds a CSV file of this computer to the next message. `/attach --library` lists the CSV files that are in Coco already; type a number to add one, or press Enter to cancel. Without a terminal it only prints the list. `/attach --clear` removes the added files. `/attach` alone lists the files that wait for the next message, or says how to use it.
   - After `File ready`, `/download` saves the last file that Coco made in this chat in the current folder, and says where it is. `/download 2` or `/download leads.csv` saves another file of the chat. This also works after `/open`. The rules are those of `coco files download` below. Ctrl-C stops the download, not the session.
   - When an approval card cuts a long value, it says how many characters are hidden. Answer `v` to see the full text before you decide.
+  - A write in another tool, for example the CRM, waits 45 seconds for your answer. The card shows this limit. After that the request expires and does not run.
   - What you can answer on the other cards:
 
     | Card | Answers |
@@ -165,7 +166,7 @@ Upgrade: `uv tool upgrade joinco` / `pipx upgrade joinco`. Uninstall: `uv tool u
 
 `coco --help` and `coco <command> --help` explain each command and option. On a terminal, an empty list prints one line, for example `no tasks found`; in a pipe it prints nothing.
 
-Read commands take `--json`; write commands prompt for confirmation; `--yes` skips the prompt only when stdin is not a terminal (on a terminal it always prompts), and never for `coco pending` or for `run` on a draft. Global flags: `--app <url>`, `--conversation <id>`, `--model <name>`, `--strategy <id>`.
+Read commands take `--json`; write commands prompt for confirmation; `--yes` skips the prompt only when stdin is not a terminal (on a terminal it always prompts, except for `coco chats delete`), and never for `coco pending` or for `run` on a draft. Global flags: `--app <url>`, `--conversation <id>`, `--model <name>`, `--strategy <id>`.
 
 Credentials live in `~/.config/coco/credentials.json` (mode 0600); the access token is held in memory only.
 

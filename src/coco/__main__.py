@@ -59,12 +59,11 @@ def _read_parser(parent, name: str, text: str) -> argparse.ArgumentParser:
     return parser
 
 
-def _write_parser(parent, name: str, text: str) -> argparse.ArgumentParser:
+def _write_parser(
+    parent, name: str, text: str, yes: str = "do not ask first; works only without a terminal, for scripts"
+) -> argparse.ArgumentParser:
     parser = _read_parser(parent, name, text)
-    parser.add_argument(
-        "--yes", action="store_true",
-        help="do not ask first; works only without a terminal, for scripts",
-    )
+    parser.add_argument("--yes", action="store_true", help=yes)
     return parser
 
 
@@ -288,7 +287,7 @@ def build_parser() -> argparse.ArgumentParser:
     chats_list.add_argument("--offset", type=int, help="how many of the newest chats to leave out")
     chats_show = _read_parser(chats, "show", "Print all messages of a chat.")
     chats_show.add_argument("id", help=_CHAT)
-    chats_delete = _write_parser(chats, "delete", "Delete a chat.")
+    chats_delete = _write_parser(chats, "delete", "Delete a chat.", yes="do not ask first")
     chats_delete.add_argument("id", help=_CHAT)
 
     files = _group(sub, "files", "List, download, rename and delete the files that are in Coco.")

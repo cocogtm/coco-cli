@@ -3,6 +3,8 @@
 import json
 from urllib.parse import quote
 
+import pytest
+
 from coco.__main__ import main
 from coco.creds import save
 
@@ -314,3 +316,28 @@ def test_delete_chat_asks_with_the_title(fake_api, cfg_home, capsys, monkeypatch
 def test_delete_chat_without_a_list_asks_with_the_id(fake_api, cfg_home, capsys, monkeypatch) -> None:
     fake_api.handlers["/api/conversations"] = lambda _req: (502, {"detail": "Failed to load conversations"})
     assert _delete_chat(fake_api, capsys, monkeypatch, "C1").startswith("delete chat C1? [y/N] ")
+
+
+@pytest.mark.parametrize("argv", [["--yes", "C1"], ["C1", "--yes"]])
+def test_yes_deletes_a_chat_without_a_question_also_on_a_terminal(
+    fake_api, cfg_home, capsys, monkeypatch, argv
+) -> None:
+    """COC-2436: the other write commands still ask on a terminal (test_strategy_cmds.py)."""
+    _sign_in(fake_api.url)
+    monkeypatch.setattr("coco.resources._interactive", lambda: True)
+    monkeypatch.setattr("builtins.input", _forbid_input)
+    fake_api.handlers["/api/conversations/C1"] = lambda _req: (200, {"deleted": True})
+    assert main(["chats", "delete", *argv, "--app", fake_api.url]) == 0
+    shown = capsys.readouterr()
+    assert shown.out == "deleted chat C1\n"
+    assert "[y/N]" not in shown.err
+    assert [r["method"] for r in _hits(fake_api, "/api/conversations/C1")] == ["DELETE"]
+
+
+def test_a_chat_delete_without_yes_still_asks_on_a_terminal(fake_api, cfg_home, capsys, monkeypatch) -> None:
+    _sign_in(fake_api.url)
+    monkeypatch.setattr("coco.resources._interactive", lambda: True)
+    monkeypatch.setattr("builtins.input", lambda _prompt="": "n")
+    assert main(["chats", "delete", "C1", "--app", fake_api.url]) == 0
+    assert "[y/N]" in capsys.readouterr().err
+    assert _hits(fake_api, "/api/conversations/C1") == []
