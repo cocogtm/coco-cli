@@ -8,6 +8,7 @@ import sys
 
 from coco import (
     __version__,
+    accountsettings,
     aiaccounts,
     ask,
     autonomy,
@@ -48,9 +49,9 @@ def _command(parent, name: str, text: str) -> argparse.ArgumentParser:
     return parser
 
 
-def _group(parent, name: str, text: str):
+def _group(parent, name: str, text: str, dest: str = "sub"):
     parser = parent.add_parser(name, help=text, description=text, allow_abbrev=False)
-    return parser.add_subparsers(dest="sub", required=True, title="commands", metavar="<command>")
+    return parser.add_subparsers(dest=dest, required=True, title="commands", metavar="<command>")
 
 
 def _read_parser(parent, name: str, text: str) -> argparse.ArgumentParser:
@@ -340,6 +341,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     ai_remove = _write_parser(ai, "remove", "Disconnect your own AI account. Coco stops using it.")
     ai_remove.add_argument("provider", choices=aiaccounts.NAMES, help="chatgpt, openai or anthropic")
+
+    accountsettings.add_parser(
+        _group(sub, "settings", "Show and change the defaults of your account: mode, model, notifications."),
+        _group, _read_parser, _write_parser,
+    )
     return parser
 
 
@@ -376,6 +382,8 @@ def main(argv: list[str] | None = None) -> int:
             return integrations.run(app, args)
         if args.cmd == "ai-accounts":
             return aiaccounts.run(app, args)
+        if args.cmd == "settings":
+            return accountsettings.run(app, args)
         repl = Repl(app, conversation=args.conversation, model=args.model, strategy=args.strategy)
         code = repl.run()
         if repl.prompt_blocked():

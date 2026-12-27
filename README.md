@@ -163,10 +163,14 @@ Upgrade: `uv tool upgrade joinco` / `pipx upgrade joinco`. Uninstall: `uv tool u
   - `remove` asks first. `--yes` skips the question only without a terminal.
   - After a connect, `/model` in a chat lists the models of your account under "Your accounts".
   - The AI accounts of the workspace, for all members, stay in the web app: only an admin changes them there (`coco open account`).
+- `coco settings show [--json] | set mode safe|ask|autonomous [--yes] | set model <name or id>|default | set notifications [--email on|off] [--digest off|daily|weekly] [--dm on|off] [--quiet-hours <hours>|off] [--timezone <zone>]` - the defaults of your account, as on the Account page of the web app
+  - `set mode` changes the mode of new chats and of chats without a mode of their own. `/mode` in a chat changes only that chat. The CLI asks before it sets `autonomous`, also when that is the mode already; it does not ask before the other changes.
+  - `set model` takes the names and ids that `/model` lists in a chat. `default` goes back to the system default. A locked or unknown model changes nothing.
+  - `set notifications` changes only the options that you name. `--quiet-hours 22-7` takes whole hours in the time zone of `--timezone`. Direct messages arrive only after you connect Slack or Telegram.
 
 `coco --help` and `coco <command> --help` explain each command and option. On a terminal, an empty list prints one line, for example `no tasks found`; in a pipe it prints nothing.
 
-Read commands take `--json`; write commands prompt for confirmation; `--yes` skips the prompt only when stdin is not a terminal (on a terminal it always prompts, except for `coco chats delete`), and never for `coco pending` or for `run` on a draft. Global flags: `--app <url>`, `--conversation <id>`, `--model <name>`, `--strategy <id>`.
+Read commands take `--json`; write commands prompt for confirmation (`coco settings set` only before `autonomous`); `--yes` skips the prompt only when stdin is not a terminal (on a terminal it always prompts, except for `coco chats delete`), and never for `coco pending` or for `run` on a draft. Global flags: `--app <url>`, `--conversation <id>`, `--model <name>`, `--strategy <id>`.
 
 Credentials live in `~/.config/coco/credentials.json` (mode 0600); the access token is held in memory only.
 
