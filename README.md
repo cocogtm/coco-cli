@@ -169,6 +169,11 @@ Upgrade: `uv tool upgrade joinco` / `pipx upgrade joinco`. Uninstall: `uv tool u
   - An existing file is replaced only after a question. Without a terminal the CLI refuses, and `-o` gives the file another name.
   - The file appears only when it is complete. Ctrl-C, a lost connection or a wrong size leaves no file.
   - `delete` removes the file from your workspace and cannot be undone.
+- `coco skills show <name> [--json] | versions <name> [--json] | restore <name> <version> [--yes] [--json] | set <name> <field> <value> [--json]` - the skill page of the web app
+  - `show` prints the text that Coco uses, your own values, and the values from your profile. `set` changes one of your own values; only you get it. The server cannot clear a value, so the CLI refuses an empty one.
+  - `restore` asks first and works only for your own skills. Your values are kept.
+- `coco marketplace search [<text>] [--kind skill|strategy] [--category <c>] [--tag <t>] [--official] [--sort installs|recent] [--limit <n>] [--cursor <c>] [--json] | show <id> [--json] | install <id> [--again] [--yes] [--json]`
+  - `install` shows the listing and the tools that it needs, then asks. The same command again installs nothing a second time; `--again` makes another copy. To publish your own skill or strategy, use the web app: `coco open marketplace`.
 - `coco integrations list | connect <name> | disconnect <name>` - the tools that Coco can use
   - `<name>` is the name that `list` shows first, or the display name, in any letter case. An unknown name lists the near ones.
   - `list` shows the name, the state, the display name, who can use the connection, and the reason when a tool needs attention. The states are those of the web app: `Working`, `Needs attention`, `Not connected`, and `Coming soon` for a tool that the server does not let you connect yet. `--json` has the same fields and nothing else of the server's answer.
