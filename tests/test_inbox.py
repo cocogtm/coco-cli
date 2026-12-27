@@ -88,7 +88,7 @@ def test_the_list_keeps_the_order_of_the_server_and_changes_nothing(inbox, argv)
     [
         (("--archived",), [OLD]), (("--kind", "alert"), [ALERT]), (("list", "--kind", "alert"), [ALERT]),
         (("--kind", "alert", "--kind", "completion"), [RUN, ALERT]), (("--kind", "alert", "list"), [ALERT]),
-        (("list", "--archived"), [OLD]), (("--kind", "system"), []),
+        (("--kind", "alert", "list", "--kind", "completion"), [RUN, ALERT]), (("list", "--archived"), [OLD]), (("--kind", "system"), []),
     ],
 )
 def test_filters(inbox, argv, ids) -> None:

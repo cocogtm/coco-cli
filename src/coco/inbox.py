@@ -24,12 +24,12 @@ def _limit(text: str) -> int:
     return int(text)
 
 
-def _filters(parser: argparse.ArgumentParser, **default) -> None:
+def _filters(parser: argparse.ArgumentParser, kinds: str = "kind", **default) -> None:
     parser.add_argument(
         "--archived", action="store_true", help="the archived notifications in place of the others", **default
     )
     parser.add_argument(
-        "--kind", action="append", choices=_KINDS, help="only this kind; can be repeated", **default
+        "--kind", action="append", dest=kinds, choices=_KINDS, help="only this kind; can be repeated", **default
     )
     parser.add_argument("--limit", type=_limit, help=f"how many, at most {_MAX} (default {_DEFAULT})", **default)
 
@@ -51,13 +51,14 @@ def add_parser(command, sub) -> None:
         part = command(parts, name, text)
         part.add_argument("--json", action="store_true", help="print the full answer as JSON", **keep)
         if name == "list":
-            _filters(part, **keep)
+            _filters(part, kinds="more_kinds", **keep)  # its own list: argparse would drop the first one
         elif name != "read-all":
             part.add_argument("id", help=_ID)
 
 
 def run(app: str, args) -> int:
     sub = args.sub or "list"
+    args.kind = (args.kind or []) + getattr(args, "more_kinds", [])
     if sub != "list" and (args.archived or args.kind or args.limit is not None):
         args.fail(f"--archived, --kind and --limit are only for the list, not for `{sub}`")
     return resources.guarded(app, lambda access: _COMMANDS[sub](access, args))
