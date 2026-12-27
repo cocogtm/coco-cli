@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import json
 
-from coco import cards
+import pytest
+
+from coco import cards, crmcard
+from coco.output import describe
 
 # All names, ids and values are invented (as in the web test CocoCrmWriteProposal.test.tsx).
 DEAL_ID = "33333333-3333-4333-8333-333333333333"
@@ -207,3 +210,85 @@ def test_card_without_coco_crm_write_keeps_the_generic_view(capsys) -> None:
         "APPROVAL  clay_enrich", "Do it?", "type: mcp_write", "  provider: Clay", "  operation: enrich",
         '  argumentsPreview: {\n      "rows": 2\n    }',
     ]
+
+
+# --- the result line of a write (COC-2432) ---------------------------------------------------
+
+OPERATION_ID = "11111111-1111-4111-8111-111111111111"
+ADA = {"email": "ada@example.test", "first_name": "Ada", "last_name": "Example"}
+
+
+def _written(**overrides) -> str:
+    """What the write tools return (A1WriteOperationResponse), as the MCP server wraps it."""
+    done = {"id": OPERATION_ID, "state": "succeeded", "approvalExpiresAt": "2026-12-27T10:00:00+00:00",
+            "transportDisabled": False, "errorClass": None, "errorStatusCode": None, "nextAction": "none",
+            "resultType": "contact", "resultReference": CONTACT_ID, "canRetry": False, **overrides}
+    return json.dumps({"result": json.dumps(done, indent=2)})
+
+
+def _result(tool: str, result: str, done: dict[str, str] | None = None) -> str | None:
+    frame = {"type": "tool_result", "toolName": f"mcp_coco_crm_coco_crm_{tool}", "result": result}
+    return describe(frame, names=done or {})
+
+
+@pytest.mark.parametrize(
+    ("operation", "tool", "fields", "line"),
+    [  # the result has the id of the record, with its type
+        ("Create contact", "create_contact", ADA, "created contact Ada Example"),
+        ("Find or create contact by email", "upsert_contact_by_email", {"email": "ada@example.test"},
+         "found or created contact ada@example.test"),
+        ("Create company", "create_company", {"name": "Example\nLtd"}, "created company Example Ltd"),
+        ("Replace deal fields", "update_deal", DEAL_FIELDS, "updated deal Example: CRM project"),
+        # the card has only the new name or an id, so the line has the id of the record
+        ("Change contact fields", "patch_contact", {"first_name": "Ada"}, f"updated contact {CONTACT_ID}"),
+        ("Move deal to stage", "move_deal_stage", {"stage_id": STAGE_ID}, f"moved deal {CONTACT_ID}"),
+        ("Attach contacts to deal", "attach_deal_contacts", {"contact_ids": [CONTACT_ID]},
+         "added contacts to deal"),
+    ],
+)
+def test_a_finished_write_says_what_it_did(operation, tool, fields, line) -> None:
+    done = crmcard.names(_card(_partial(operation, "POST", f"{ROOT}/contacts", fields)))
+    kind = "attachment" if tool.startswith("attach") else line.split(CONTACT_ID)[0].split()[-1]
+    assert _result(tool, _written(resultType=kind), done) == line
+
+
+def test_a_write_with_no_card_or_no_reference_still_says_what_it_did() -> None:
+    assert _result("create_contact", _written()) == f"created contact {CONTACT_ID}"  # autonomous: no card
+    assert _result("create_contact", _written(resultReference=None)) == "created contact"
+    other = {"22222222-2222-4222-8222-222222222222": "Bob"}
+    assert _result("create_contact", _written(), other) == f"created contact {CONTACT_ID}"
+
+
+@pytest.mark.parametrize("state", ["pending", "approved", "dispatching", "ambiguous", "denied"])
+def test_a_write_that_did_not_succeed_is_never_called_done(state) -> None:
+    line = _result("create_contact", _written(state=state), {OPERATION_ID: "Ada Example"})
+    assert line is not None and "created" not in line and f"state: {state}" in line
+    failed = _result("create_contact", _written(state=state, errorClass="approval_denied"))
+    assert failed is not None and failed.startswith("failed ")
+
+
+def test_the_name_of_a_record_is_redacted() -> None:
+    crm = _partial("Create company", "POST", f"{ROOT}/companies", {"name": "password=hunter2xyz"})
+    line = _result("create_company", _written(), crmcard.names(_card(crm)))
+    assert line == "created company password=[redacted]"
+
+
+def test_the_chat_shows_the_name_from_each_card_of_a_batch(drive, capsys) -> None:
+    second = "99999999-9999-4999-8999-999999999999"
+    ada = _partial("Create contact", "POST", f"{ROOT}/contacts", ADA)
+    bob = {**_partial("Create contact", "POST", f"{ROOT}/contacts", {"name": "Bob"}), "operationId": second}
+    tool = "mcp_coco_crm_coco_crm_create_contact"
+    drive(
+        [
+            _card(ada, "T1", batchId="B1"),
+            _card(bob, "T2", batchId="B1"),
+            {"type": "approval_batch_ready", "batchId": "B1", "taskIds": ["T1", "T2"]},
+            {"type": "tool_result", "toolName": tool, "result": _written(id=second)},
+            {"type": "tool_result", "toolName": tool, "result": _written()},
+        ],
+        ["y"],
+        replies=2,
+    )
+    shown = capsys.readouterr().err
+    assert shown.index("created contact Bob") < shown.index("created contact Ada Example")
+    assert "succeeded" not in shown and "{" not in shown

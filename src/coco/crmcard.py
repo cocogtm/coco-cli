@@ -76,6 +76,21 @@ _SYMBOLS = {"USD": "$", "EUR": "€", "GBP": "£", "JPY": "¥", "CAD": "CA$", "A
             "TWD": "NT$", "VND": "₫", "PHP": "₱"}
 _CURRENCY = re.compile(r"^[A-Za-z]{3}$")
 
+# The write tools (WRITE_TOOLS on the server): what a finished one did, and the type of its record.
+_DONE: dict[str, tuple[str, str]] = {
+    "create_contact": ("created contact", "contact"),
+    "update_contact": ("updated contact", "contact"),
+    "patch_contact": ("updated contact", "contact"),
+    "upsert_contact_by_email": ("found or created contact", "contact"),
+    "create_company": ("created company", "company"),
+    "update_company": ("updated company", "company"),
+    "patch_company": ("updated company", "company"),
+    "create_deal": ("created deal", "deal"),
+    "update_deal": ("updated deal", "deal"),
+    "move_deal_stage": ("moved deal", "deal"),
+    "attach_deal_contacts": ("added contacts to deal", "deal"),
+}
+
 
 @dataclass
 class View:
@@ -171,6 +186,36 @@ def _record_name(fields: dict) -> str:
         return fields[key].strip() if isinstance(fields.get(key), str) else ""
 
     return text("name") or " ".join(part for part in (text("first_name"), text("last_name")) if part)
+
+
+def names(frame: dict) -> dict[str, str]:
+    """{operation id: name of the record} of a CRM write card; the result of the write has only the id."""
+    payload = frame.get("payload")
+    proposal = payload.get("cocoCrmWrite") if isinstance(payload, dict) else None
+    if not isinstance(proposal, dict):
+        return {}
+    operation, fields = proposal.get("operation"), proposal.get("fields")
+    action = OPERATIONS.get(operation, ("", ""))[0] if isinstance(operation, str) else ""
+    key = proposal.get("operationId")
+    # the other actions have a part of the new name at most
+    if action not in ("create", "replace", "upsert") or not isinstance(fields, dict) or not isinstance(key, str):
+        return {}
+    email = fields.get("email") if action == "upsert" and isinstance(fields.get("email"), str) else ""
+    name = _record_name(fields) or email
+    return {key: name} if name else {}
+
+
+def finished(tool: str, result: object, known: dict[str, str]) -> tuple[str, str] | None:
+    """(what a write did, name or id of the record); None when it is no CRM write or did not succeed."""
+    done = _DONE.get(tool.rpartition("coco_crm_")[2]) if "coco_crm_" in tool else None
+    if done is None or not isinstance(result, dict) or result.get("state") != "succeeded":
+        return None
+    said, kind = done
+    key, record = result.get("id"), result.get("resultReference")
+    name = known.get(key, "") if isinstance(key, str) else ""
+    if not name and result.get("resultType") == kind and isinstance(record, str):  # else: the id of a link
+        name = record
+    return said, name
 
 
 def _omitted_labels(omitted: list[str]) -> str:

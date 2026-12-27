@@ -105,8 +105,7 @@ def _put(app: str, url: str, data: bytes) -> None:
         raise AttachError(f"upload to {host} failed") from None
 
 
-def upload(app: str, token: str, path: str) -> dict:
-    data, name = read_csv(path)
+def upload(app: str, token: str, data: bytes, name: str) -> dict:
     created = _api(
         authapi._post_json,
         app.rstrip("/") + "/api/files/uploads",
