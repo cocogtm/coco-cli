@@ -16,6 +16,7 @@ from coco import (
     credits,
     filecmds,
     inbox,
+    insights,
     integrations,
     login,
     openpage,
@@ -296,6 +297,8 @@ def build_parser() -> argparse.ArgumentParser:
     chats_delete = _write_parser(chats, "delete", "Delete a chat.", yes="do not ask first")
     chats_delete.add_argument("id", help=_CHAT)
 
+    insights.add_parsers(sub, _group, _command, _read_parser, _write_parser)
+
     files = _group(sub, "files", "List, download, rename and delete the files that are in Coco.")
     _read_parser(files, "list", "List your files, newest first.")
     files_download = _command(files, "download", "Save a file on this computer.")
@@ -387,6 +390,8 @@ def main(argv: list[str] | None = None) -> int:
             return inbox.run(app, args)
         if args.cmd == "files":
             return filecmds.run(app, args)
+        if args.cmd in ("actions", "beliefs"):
+            return insights.run(app, args)
         if args.cmd == "integrations":
             return integrations.run(app, args)
         if args.cmd == "ai-accounts":

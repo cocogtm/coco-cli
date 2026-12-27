@@ -153,6 +153,12 @@ Upgrade: `uv tool upgrade joinco` / `pipx upgrade joinco`. Uninstall: `uv tool u
   - `read` shows one notification with its web link and marks it read. `archive` also marks it read; the server has no way to bring it back from the archive. `read-all` leaves out the archived ones. These commands do not ask first, as in the web app.
   - `<id>` can be its first characters (at least 4). To decide what waits for you, use `coco pending`.
 - `coco chats list [--limit <n>] [--offset <n>] | show <id> | delete <id>`
+- `coco actions list [--limit <n>] [--json] | undo <id> [--yes] [--json]` - what Coco did without a question in Autonomous mode, and the undo button of the web app
+  - `list` shows the id, the state, the age, the tool and the text, newest first; the server gives at most 100. The states: `can undo`, `no undo`, `undone`, `failed`, and `not done` when Coco decided against the action.
+  - `undo` names the action and asks first. The server then reverses it in the connected tool, for example it deletes the Gmail draft. It refuses when the record changed after the action, or when the undo is too old; the CLI prints its reason. After a timeout, `coco actions list` shows if the action is undone.
+- `coco beliefs list [--pending] [--json] | confirm <id> | reject <id>` - what Coco learned from your runs and uses
+  - `list` shows the active beliefs with their confidence and evidence. `--pending` shows the beliefs that wait for your answer; `coco pending list` and `/review` in a chat have them too.
+  - `confirm` and `reject` show the belief with its evidence and ask first. They work only in a terminal, as `coco pending`. To change the text of a belief before you confirm it, use `/review` in a chat.
 - `coco files list | download <id> [-o <path>] | rename <id> <name> | delete <id>`
   - `<id>` is the id that `list` shows, or its first characters (at least 4). When several files match, the CLI lists them and changes nothing.
   - `download` saves the file in the current folder under its name in Coco, without a path, control characters or a dot in front. `-o` gives another name or folder.
