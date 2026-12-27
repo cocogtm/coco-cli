@@ -867,11 +867,12 @@ class Repl:
             try:
                 if not sent:
                     sent = self.sent = True  # a send that raises may already have written it: never resend
+                    # ... and its files may be in a saved message: only `_say_not_sent` makes them deletable again
+                    self._sent_now = self._unsent & {item["fileId"] for item in self._sent_files}
+                    self._unsent -= self._sent_now
                     await self._client.send(frame)
                     if "attachments" in frame and failed is None:
                         self.attachments = []  # cleared only once the chat frame is out
-                        self._sent_now = self._unsent & {item["fileId"] for item in frame["attachments"]}
-                        self._unsent -= self._sent_now
                     self._started = True
                     self._new_chat = False
                 await self._read_until_end(resume_pending=resume_sent, first=first)

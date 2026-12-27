@@ -345,3 +345,21 @@ def test_a_sent_file_that_is_no_longer_in_coco_is_uploaded_again(drive, fake_api
     _c, frames, _p, _s = drive([], [f"/attach {path}", "again"], replies=0, mode=[f"/attach {path}"])
     assert _sent_ids(frames) == [["F1"], ["F2"]]
 
+
+
+def test_clear_keeps_a_file_when_the_send_failed_after_the_write(drive, fake_api, tmp_path, monkeypatch) -> None:
+    """The server may have saved that message with its file, so the upload must stay in Coco."""
+    from coco.ws_client import WsClient, WsClosed
+
+    real_send = WsClient.send
+
+    async def write_then_fail(self, frame: dict) -> None:
+        await real_send(self, frame)
+        if frame.get("type") == "chat":
+            raise WsClosed("connection closed")
+
+    monkeypatch.setattr(WsClient, "send", write_then_fail)
+    _count_uploads(fake_api)
+    _c, frames, _p, _s = drive([], ["/attach --clear"], replies=0, mode=[f"/attach {_csv(tmp_path)}"])
+    assert _sent_ids(frames) == [["F1"]]
+    assert _calls(fake_api, "DELETE") == []
