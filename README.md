@@ -148,6 +148,10 @@ Upgrade: `uv tool upgrade joinco` / `pipx upgrade joinco`. Uninstall: `uv tool u
   - `show` prints the full content and cuts nothing. If the server itself cut a value of a captured write, the CLI says so.
   - `approve` and `reject` print the same content and then always ask. Without a terminal the CLI refuses both, also with `--yes`.
   - The CLI reads the item again after your answer. If it changed or no longer waits, nothing is sent. If the server does not do what you said, the CLI shows the answer of the server and exits with code 1.
+- `coco inbox [--archived] [--kind approval|completion|signal|alert|system]... [--limit <n>] [--json] | read <id> | archive <id> | read-all` - your notifications, as in the inbox of the web app
+  - The list has the id, the kind, the age, `read` or `unread`, and the text, newest first. `completion` is a finished run. The server gives at most 100. The list changes nothing.
+  - `read` shows one notification with its web link and marks it read. `archive` also marks it read; the server has no way to bring it back from the archive. `read-all` leaves out the archived ones. These commands do not ask first, as in the web app.
+  - `<id>` can be its first characters (at least 4). To decide what waits for you, use `coco pending`.
 - `coco chats list [--limit <n>] [--offset <n>] | show <id> | delete <id>`
 - `coco files list | download <id> [-o <path>] | rename <id> <name> | delete <id>`
   - `<id>` is the id that `list` shows, or its first characters (at least 4). When several files match, the CLI lists them and changes nothing.
