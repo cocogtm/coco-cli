@@ -24,13 +24,14 @@ from coco.ws_client import choice_response_frame
 PREFIX = "onboarding:"
 GO_ON = "continue onboarding"  # the server takes this message as: show the onboarding card again
 _RETRY = frozenset({"stale_onboarding_response", "invalid_onboarding_response"})
-_FIRST_STRATEGY = PREFIX + "first_strategy_options"
 
 WELCOME = (
     "Welcome to Coco. First answer a few setup questions (the onboarding), then the chat opens. "
     "Ctrl-C pauses the setup."
 )
 PAUSED = f"Setup paused. To go on, type: {GO_ON}"
+SKIPPED = "No strategy is chosen. To see the choices again, type: /strategies"
+NO_OPTIONS = "strategy_options_unavailable"  # the code of an error with a useful hint
 MEMBER = "This workspace is being set up by its admin. The chat opens when the admin has finished."
 
 
@@ -43,6 +44,11 @@ def question(frame: dict) -> str:
     return frame["cardId"][len(PREFIX):]
 
 
+def left(frame: dict) -> str:
+    """Said when a card stays open: how to come back to it."""
+    return SKIPPED if frame.get("cardId") == cards.FIRST_STRATEGY else PAUSED
+
+
 def no_terminal(url: str) -> str:
     return (f"Coco needs the answers of your setup first (the onboarding). It needs a person: "
             f"run `coco` in a terminal, or open in web: {url}")
@@ -50,8 +56,8 @@ def no_terminal(url: str) -> str:
 
 def heading(frame: dict, st: cards.Turn) -> str:
     """The progress line above an onboarding card. The same question again keeps its number."""
-    if frame.get("cardId") == _FIRST_STRATEGY:
-        return "SETUP  last step: pick a first strategy"
+    if frame.get("cardId") == cards.FIRST_STRATEGY:  # after the last question, or on /strategies
+        return "FIRST STRATEGY  pick one, or skip it for now"
     return f"SETUP  question {len(st.setup - {question(frame)}) + 1}"
 
 

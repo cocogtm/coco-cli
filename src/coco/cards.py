@@ -79,7 +79,7 @@ _PROVIDER = ("provider_display_name", "providerDisplayName", "display_name", "di
 _ARGUMENTS = ("arguments_preview", "argumentsPreview", "arguments", "args")
 INTERACTIVE_ONLY = frozenset({"scrape_confirm", "run_approval_needed"})  # no TTY: link, no answer
 _REPL_COMMANDS = frozenset({"/help", "/new", "/chats", "/open", "/mode", "/model", "/attach", "/download",
-                            "/review", "/credits", "/retry", "/stop-run", "/quit"})
+                            "/review", "/credits", "/retry", "/stop-run", "/strategies", "/quit"})
 _PROFILE_TEXT = ("company", "oneLiner", "stage", "hq", "size", "icpGuess")
 
 
@@ -471,6 +471,8 @@ def display(kind: str, frame: dict, st: Turn) -> bool:
 
 
 CUSTOM = "__custom__"
+SKIP = "__skip__"  # SKIP_STRATEGY_OPTION_ID in messages.ts: the server keeps it and answers nothing
+FIRST_STRATEGY = "onboarding:first_strategy_options"
 # The web app offers only the listed choices for these: CrmStepCard, and the ids in ChoiceCard.tsx.
 _OPTION_ONLY = frozenset(
     {
@@ -591,11 +593,13 @@ def strategy_options(frame: dict, ask, st: Turn) -> list[dict] | None:
             out(f"     tradeoff: {_r(option['tradeoff'])}")
         if option.get("recommended"):
             out(f"     (recommended: {_r(option.get('whyRecommended'))})")
-    optional = not card.startswith("onboarding:")  # the first strategy of the onboarding is not optional
-    out("  0) something else" + ("   (Enter skips this card)" if optional else ""))
+    first = card == FIRST_STRATEGY
+    out("  0) something else   (Enter skips this card)")
     while True:
         answer = _read(ask, "pick: ")
-        if not answer and optional:  # skip it so the answer behind it shows
+        if not answer and first:
+            return [strategy_pick_frame(card, SKIP)]
+        if not answer:  # skip it so the answer behind it shows
             st.answered.add(card)
             return []
         if (pick := _index(answer, 0, len(options))) is not None:
@@ -603,7 +607,7 @@ def strategy_options(frame: dict, ask, st: Turn) -> list[dict] | None:
     if pick == 0:
         return [strategy_pick_frame(card, CUSTOM, save=False, custom=_nonempty(ask, "your answer: "))]
     # StrategyOptionsCard.tsx sends no `save` with a pick; the CLI sends it for the other cards (not changed here)
-    return [strategy_pick_frame(card, options[pick - 1]["id"], save=False if optional else None)]
+    return [strategy_pick_frame(card, options[pick - 1]["id"], save=None if first else False)]
 
 
 def _choices(items: object) -> list[dict]:

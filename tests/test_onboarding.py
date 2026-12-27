@@ -382,13 +382,105 @@ def test_a_new_user_finishes_the_whole_onboarding_in_the_terminal(
     assert "Here is the plan." in shown.out
 
 
-def test_the_first_strategy_card_of_the_onboarding_cannot_be_skipped(fake_ws, fake_api, cfg_home, capsys) -> None:
-    user = _NewUser(fake_ws, fake_api, [
-        [_COMPLETE, _STRATEGY],
-        [{"type": "complete", "conversationId": "C1", "message": "ok"}],
-    ])
-    _code, _p = _run(fake_ws, fake_api, cfg_home, ["", "2", "/quit"])
-    assert user.answers == [{"type": "strategy_pick", "cardId": "onboarding:first_strategy_options", "optionId": "s2"}]
+_SKIP = {"type": "strategy_pick", "cardId": "onboarding:first_strategy_options", "optionId": "__skip__"}
+_PICK = {**_SKIP, "optionId": "s2"}
+_PLAN = [{"type": "container_session", "session_id": "C1"}, {"type": "token", "content": "Here is the plan."},
+         {"type": "complete", "conversationId": "C1", "message": "Here is the plan."}]
+
+
+def _frames_sent(fake_ws) -> list[dict]:
+    return [f for c in fake_ws.conns for f in c["frames"] if f["type"] != "session_ready"]
+
+
+def test_enter_skips_the_first_strategy_card_and_the_chat_opens(fake_ws, fake_api, cfg_home, capsys) -> None:
+    """COC-2451: the server keeps the skip and answers nothing, so no `complete` ends the turn."""
+    user = _NewUser(fake_ws, fake_api, [[_COMPLETE, _STRATEGY], []])
+    code, prompts = _run(fake_ws, fake_api, cfg_home, ["", "hello", "/quit"])
+    assert code == Exit.OK
+    assert user.answers == [_SKIP]
+    assert prompts == ["pick: ", "> ", "> "]
+    chat = _frames_sent(fake_ws)[-1]
+    assert (chat["type"], chat["message"], chat.get("startNew")) == ("chat", "hello", True)
+    assert len(fake_ws.conns) == 1  # the same connection
+    shown = capsys.readouterr()
+    assert "Enter skips this card" in shown.out
+    assert "/strategies" in shown.out
+    assert "paused" not in shown.out + shown.err
+
+
+class _Options(_NewUser):
+    """A user who finished the setup; the server answers `strategy_options_request` with these frames."""
+
+    def __init__(self, fake_ws, fake_api, card: list[dict], after: list[dict] | None = None) -> None:
+        super().__init__(fake_ws, fake_api, [[], after or []], status={"onboardingComplete": True})
+        self.card, self.requests = card, 0
+
+    async def on_frame(self, ws, frame: dict) -> None:
+        if frame["type"] == "strategy_options_request":
+            self.requests += 1
+            for item in self.card:
+                await ws.send(json.dumps(item))
+        else:
+            await super().on_frame(ws, frame)
+
+
+def test_strategies_shows_the_card_again_and_a_pick_starts_a_turn(fake_ws, fake_api, cfg_home, capsys) -> None:
+    user = _Options(fake_ws, fake_api, [_STRATEGY], _PLAN)
+    code, _prompts = _run(fake_ws, fake_api, cfg_home, ["/strategies", "2", "/quit"])
+    assert code == Exit.OK
+    assert _frames_sent(fake_ws) == [{"type": "strategy_options_request"}, _PICK]
+    shown = capsys.readouterr().out
+    assert "Founder outbound" in shown and "Here is the plan." in shown
+    assert "/coco?session=C1" in shown  # the chat of the plan
+    assert user.requests == 1
+
+
+def test_strategies_works_again_after_a_skip_and_the_next_message_starts_a_chat(
+    fake_ws, fake_api, cfg_home
+) -> None:
+    user = _Options(fake_ws, fake_api, [_STRATEGY])
+    code, prompts = _run(fake_ws, fake_api, cfg_home, ["/strategies", "", "/strategies", "", "hello", "/quit"])
+    assert code == Exit.OK
+    assert user.requests == 2 and user.answers == [_SKIP, _SKIP]
+    assert prompts == ["> ", "pick: ", "> ", "pick: ", "> ", "> "]
+    assert _frames_sent(fake_ws)[-1].get("startNew") is True
+
+
+def test_strategies_says_why_there_is_no_card(fake_ws, fake_api, cfg_home, capsys) -> None:
+    _Options(fake_ws, fake_api, [{
+        "type": "error", "message": "Coco has no prepared strategy options for you yet.",
+        "code": "strategy_options_unavailable", "hint": "Ask Coco in chat for strategy ideas.",
+    }])
+    code, prompts = _run(fake_ws, fake_api, cfg_home, ["/strategies", "/retry", "/quit"])
+    assert code == Exit.OK and prompts == ["> ", "> ", "> "]
+    shown = capsys.readouterr().err
+    assert "Coco has no prepared strategy options for you yet." in shown
+    assert "Ask Coco in chat for strategy ideas." in shown
+    assert "There is no failed turn to retry" in shown  # the request is no turn
+
+
+def test_ctrl_d_at_the_strategies_card_says_how_to_see_it_again(fake_ws, fake_api, cfg_home, capsys) -> None:
+    user = _Options(fake_ws, fake_api, [_STRATEGY])
+    save(fake_ws.url, {"refreshToken": "coco_cli_RT"})
+    answers = iter(["/strategies", "/quit"])
+
+    def read_line(prompt: str) -> str:
+        if prompt != "> ":
+            raise EOFError
+        return next(answers)
+
+    repl = Repl(fake_ws.url, read_line=read_line, access=AccessToken(fake_api.url, "coco_cli_RT"), interactive=True)
+    assert repl.run() == Exit.OK
+    assert user.answers == []
+    shown = capsys.readouterr().err
+    assert "/strategies" in shown and "continue onboarding" not in shown
+
+
+def test_strategies_needs_a_terminal(fake_ws, fake_api, cfg_home, capsys) -> None:
+    user = _Options(fake_ws, fake_api, [_STRATEGY])
+    _run(fake_ws, fake_api, cfg_home, ["/strategies", "/quit"], interactive=False)
+    assert user.requests == 0
+    assert "need an interactive terminal" in capsys.readouterr().out
 
 
 def test_a_failed_turn_after_the_first_strategy_is_not_offered_for_retry(fake_ws, fake_api, cfg_home, capsys) -> None:
