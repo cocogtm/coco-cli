@@ -1274,6 +1274,8 @@ class Repl:
                 ):
                     continue
             kind = frame.get("type")
+            if kind == "session":  # the old session was gone at the resume; recv() took the new token
+                continue
             if _is_side_effect(kind):
                 self._side_effect = True
             if kind == "token":
@@ -1346,7 +1348,7 @@ class Repl:
                 continue
             if kind in BOOTSTRAP_CARDS and self._queue_review(frame):
                 continue
-            if kind in cards.DISPLAY or kind in cards.INFO or kind == "session":
+            if kind in cards.DISPLAY or kind in cards.INFO:
                 expired = toolresult.expired(frame.get("result")) if kind == "tool_result" else None
                 if expired is not None and expired not in self._expired:
                     self._expired.append(expired)

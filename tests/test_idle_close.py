@@ -319,3 +319,37 @@ def test_server_idle_timeout_close_is_silent_and_the_next_chat_resumes(
         box[0].finish()
     assert box[0].code == [Exit.OK]
     assert _chat_messages(fake_ws.conns[1]) == ["typed ahead"]
+
+
+def test_new_session_frame_after_an_idle_close_is_silent_and_its_token_is_kept(
+    fake_ws, fake_api, cfg_home, capsys
+) -> None:
+    """COC-2478: the old session is gone, so the server answers `resume` with an error and a new `session`."""
+    box: list[_Session] = []
+
+    async def on_resume(ws, frame: dict) -> None:
+        await ws.send(json.dumps({"type": "error", "message": "session expired"}))
+        await ws.send(json.dumps({"type": "session", "token": f"after-{frame['session_token']}"}))
+
+    async def on_chat(ws, _frame: dict) -> None:
+        count = len(_frames(fake_ws, "chat"))
+        await ws.send(json.dumps({**_COMPLETE, "message": f"answer {count}", "seq": count}))
+        if count == 1:
+            await _until(box[0].prompting.is_set)
+        if count < 3:
+            await ws.close(1000, "")
+
+    fake_ws.on_resume, fake_ws.on_chat = on_resume, on_chat
+    box.append(_Session(fake_ws, fake_api, blocked_prefix="> ", lines_after=["third", "/quit"]))
+    box[0].start()
+    try:
+        assert box[0].prompting.wait(10)
+        box[0].release.set()
+        box[0].thread.join(10)
+    finally:
+        box[0].finish()
+    assert box[0].code == [Exit.OK]
+    printed = capsys.readouterr()
+    assert "[session]" not in printed.out + printed.err
+    assert [f"answer {n}" in printed.out for n in (1, 2, 3)] == [True, True, True]
+    assert [f["session_token"] for f in _frames(fake_ws, "resume")] == ["S1", "after-S1"]
