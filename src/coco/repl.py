@@ -560,6 +560,9 @@ class Repl:
             if self._ctrl_c:
                 err("No message was sent.")
                 return _SIGINT
+            if self.access.lost:  # a file must not go to another workspace either
+                err("No message was sent.")
+                return Exit.BACKEND
             for path in script.attach:  # every file is checked before the first upload
                 files.read_csv(path)
             for path in script.attach:
@@ -835,6 +838,9 @@ class Repl:
         With `request`, the turn sends that frame in place of a message: it asks the server for a card.
         """
         self._failed = None  # as on the server: a new turn ends what could be retried
+        if not self.interactive and self.access.lost:  # a script wrote this for the lost workspace
+            err("No message was sent.")
+            return Exit.BACKEND
         if self._owed is not None or self._owed_first:
             # a cancelled turn's late complete would end this one on a reused socket: start on a fresh one
             if self._owed_first and not self.conversation_id:

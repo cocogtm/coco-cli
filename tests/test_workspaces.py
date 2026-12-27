@@ -333,6 +333,41 @@ def test_a_message_for_a_lost_workspace_is_not_sent_elsewhere(server, chat, fake
     assert sent == [("t-2", "one")]
 
 
+@pytest.fixture
+def lost(server, fake_ws, one_origin):  # noqa: F811
+    server.url = one_origin
+    server.choose()
+    server.rows = [HOME]
+    return server
+
+
+def _chats(fake_ws) -> list[dict]:
+    return [f for c in fake_ws.conns for f in c["frames"] if f["type"] == "chat"]
+
+
+@pytest.mark.parametrize("slow_start", [False, True])
+@pytest.mark.parametrize("extra", [(), ("--mode", "safe"), ("--attach",)])
+def test_coco_ask_does_not_send_its_message_elsewhere(lost, fake_ws, tmp_path, monkeypatch, extra, slow_start) -> None:
+    if extra == ("--attach",):
+        (tmp_path / "leads.csv").write_text("a,b\n1,2\n")
+        extra = ("--attach", str(tmp_path / "leads.csv"))
+    if slow_start:  # the start gives up before the switch; the loss is found later
+        monkeypatch.setattr("coco.repl._STARTUP_BUDGET", 0.0)
+    code, out, err = lost.run("ask", "Mail the team", *extra)
+    assert (code, out) == (Exit.BACKEND, "")
+    assert err.count(_LOST) == 1 and ("No message was sent" in err or "This request was not sent" in err)
+    assert _chats(fake_ws) == []
+    assert not [p for p in lost.paths() if p.startswith("/api/files")]
+
+
+def test_piped_lines_are_not_sent_elsewhere(lost, fake_ws) -> None:
+    typed = iter(["one", "two"])
+    code = Repl(lost.url, read_line=lambda _prompt: next(typed, "/quit"), interactive=False).run()
+    err = lost.capsys.readouterr().err
+    assert code == Exit.BACKEND and err.count(_LOST) == 1 and "No message was sent" in err
+    assert _chats(fake_ws) == []
+
+
 def test_a_slow_list_does_not_hold_the_prompt(server, chat) -> None:
     def slow(_req: dict) -> tuple[int, dict]:
         time.sleep(2)

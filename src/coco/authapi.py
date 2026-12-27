@@ -381,6 +381,7 @@ class AccessToken:
         """`workspace`: the choice of the user (creds.workspace); each refresh gives the login workspace."""
         self.app = app
         self.workspace = workspace
+        self.lost = False  # the chosen workspace is gone: what a script still sends was meant for it
         self.refresh_token = refresh_token
         self.clock = clock
         self._token: str | None = None
@@ -420,7 +421,7 @@ class AccessToken:
 
     def leave(self, rows: list[dict], token: str) -> None:
         """Back to the login workspace, here and on disk. Said at once: some callers show no error."""
-        lost, self.workspace = self.workspace, None
+        lost, self.workspace, self.lost = self.workspace, None, True
         home = in_workspace(rows, _place(token))
         name = f": '{_safe(home['workspace_name'])}'" if home else ""
         err(f"You have no access to the workspace '{_safe(lost['name'])}' any more. "
