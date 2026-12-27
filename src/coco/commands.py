@@ -89,13 +89,33 @@ def _profile(app: str, sub: object, token: str) -> list[tuple[str, str]]:
     return rows
 
 
+def _workspace_token(app: str, entry: dict) -> tuple[str, dict | None]:
+    """(token, the workspace that the user chose) of the active workspace."""
+    refresh_token = entry.get("refreshToken")
+    if not isinstance(refresh_token, str) or refresh_token == "":
+        raise authapi.AuthError()
+    access = authapi.AccessToken(app, refresh_token, workspace=creds.workspace(entry))
+    try:
+        return access.get(), access.workspace
+    except authapi.WorkspaceLost:  # said already; the login workspace is the answer now
+        return access.get(), None
+
+
+def _workspace_name(app: str, token: str) -> str:
+    try:
+        row = authapi.in_workspace(authapi.workspaces(app, token), authapi._place(token))
+    except (authapi.AuthError, authapi.ApiError):
+        return ""
+    return " ".join(row["workspace_name"].split()) if row else ""
+
+
 def whoami(app: str, *, as_json: bool = False) -> int:
     entry = creds.load(app)
     if entry is None:
         err("not signed in")
         return Exit.AUTH
     try:
-        token = _access_token(app, entry)
+        token, chosen = _workspace_token(app, entry)
     except (authapi.AuthError, authapi.ApiError) as exc:
         code = _fail(exc)
         if isinstance(exc, authapi.InvalidGrant):
@@ -109,6 +129,9 @@ def whoami(app: str, *, as_json: bool = False) -> int:
         err("malformed token")
         return Exit.PROTOCOL
     shown = dict(_profile(app, payload.get("sub"), token))
+    name = _workspace_name(app, token) or (chosen or {}).get("name")
+    if name:
+        shown["workspace"] = name
     for key in _CLAIMS:
         value = payload.get(key)
         if key in shown or value is None or isinstance(value, (dict, list)):

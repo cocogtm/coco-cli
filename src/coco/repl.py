@@ -29,10 +29,11 @@ from coco import (
     reviews,
     slash,
     toolresult,
+    workspaces,
 )
-from coco.authapi import AccessToken, ApiError, ApiTimeout, AuthError, InvalidGrant
+from coco.authapi import AccessToken, ApiError, ApiTimeout, AuthError, InvalidGrant, WorkspaceLost
 from coco.config import Exit
-from coco.output import answer, columns, describe, end_answer, err, notice, out
+from coco.output import _safe, answer, columns, describe, end_answer, err, notice, out
 from coco.ws_client import (
     BOOTSTRAP_CARDS,
     AuthRejected,
@@ -62,6 +63,7 @@ _SIGINT = 130
 _DRAIN = 2  # seconds to wait for a cancel to be answered
 _RECENT = 10  # messages shown when a chat is opened, and chats in the picker
 _LOAD_TIMEOUT = 15  # seconds for the history or the chat list
+_NAME_WAIT = 0.5  # seconds that the start line waits for the name of the workspace, after the mode
 _MODE_WAIT = 3  # seconds the prompt waits for the mode, a token refresh included
 _SETUP_WAIT = 10  # seconds to wait for the first onboarding card after the connect
 # the onboarding status and the connect before the first `> ` share it; then the first chat connects
@@ -202,6 +204,7 @@ class Repl:
         self.mode: str | None = None  # the mode on the screen; None: unknown
         self._mode_note = "not connected"  # where the mode comes from, or why it is unknown
         self._company = ""  # comes with the account default, so only a new chat has it
+        self._workspace = ""  # the name, for the start line
         self._chosen: str | None = None  # the last /mode of this session: new chats start in it
         self.attachments: list[dict] = []
         self._uploads: dict[tuple[str, str], dict] = {}  # (name, sha256): the upload of this session
@@ -400,7 +403,7 @@ class Repl:
             err(_SIGNED_OUT)
             return Exit.AUTH
         if self.access is None:
-            self.access = AccessToken(self.app, refresh)
+            self.access = AccessToken(self.app, refresh, workspace=creds.workspace(entry))
         code = Exit.OK
         with asyncio.Runner() as runner:
             try:
@@ -1177,7 +1180,7 @@ class Repl:
                 err(str(exc))
                 return Exit.AUTH
             except (ApiError, WsError) as exc:
-                if self._after_expiry and isinstance(exc, (ApiError, ApiTimeout)):
+                if self._after_expiry and isinstance(exc, ApiError) and not isinstance(exc, WorkspaceLost):
                     err(_REJECTED)  # the refresh behind a Token expired close failed
                     return Exit.AUTH
                 err(str(exc))
@@ -1682,8 +1685,19 @@ class Repl:
             err(line)  # a script may read stdout
             return
         if start:
-            line = (f"company: {self._company} | " if self._company else "") + line + " | type /help"
+            chosen = self.access.workspace or {}
+            names = (("company", self._company), ("workspace", self._workspace or _safe(chosen.get("name"))))
+            line = "".join(f"{key}: {name} | " for key, name in names if name) + line + " | type /help"
         out(line)
+
+    def _look_up_start(self, chat_id: str | None) -> tuple[str, str, str]:
+        """The mode, and beside it the name of the workspace, which is worth only a short wait."""
+        self.access.get(_MODE_WAIT)  # one refresh for both requests
+        name = workspaces.name_beside(self.access, _MODE_WAIT) if self.interactive else None
+        try:
+            return autonomy.lookup(self.access, chat_id, _MODE_WAIT)
+        finally:
+            self._workspace = name(_NAME_WAIT) if name else ""
 
     async def _show_mode(self, start: bool = False) -> None:
         """Print the mode of the next turn: the choice for a new chat, else what the server says."""
@@ -1694,7 +1708,8 @@ class Repl:
             self.mode = None
             try:
                 self.mode, self._mode_note, self._company = await self._load(
-                    lambda: autonomy.lookup(self.access, chat_id, _MODE_WAIT), _MODE_WAIT
+                    lambda: self._look_up_start(chat_id) if start else autonomy.lookup(self.access, chat_id, _MODE_WAIT),
+                    _MODE_WAIT,
                 )
             except (ApiError, AuthError) as exc:
                 self._mode_note = str(exc)
