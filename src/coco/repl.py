@@ -205,6 +205,7 @@ class Repl:
         self._mode_note = "not connected"  # where the mode comes from, or why it is unknown
         self._company = ""  # comes with the account default, so only a new chat has it
         self._workspace = ""  # the name, for the start line
+        self._lost_seen = False  # the user knew before the first prompt that the chosen workspace is gone
         self._chosen: str | None = None  # the last /mode of this session: new chats start in it
         self.attachments: list[dict] = []
         self._uploads: dict[tuple[str, str], dict] = {}  # (name, sha256): the upload of this session
@@ -429,6 +430,7 @@ class Repl:
                         runner.run(self._show_mode(start=True))
                 except _Stop as stop:
                     return stop.code
+                self._lost_seen = self.interactive and self.access.lost
                 if self.script is not None:
                     return self._answer_once(runner)
                 if self._setup and self._client is not None:
@@ -450,7 +452,13 @@ class Repl:
                         if status is not None:
                             code = status
                             break
+                        if self._moved():
+                            code = Exit.BACKEND
+                            break
                         line = runner.run(self._prompt())
+                        if self._moved():  # found by a lookup while the user typed
+                            code = Exit.BACKEND
+                            break
                     except _Stop as stop:
                         code = stop.code
                         break
@@ -829,6 +837,13 @@ class Repl:
         if first is not None:
             self._handle_close(*first)
 
+    def _moved(self) -> bool:
+        """A request found that the chosen workspace is gone. What was typed for it must not go to another one."""
+        if not self.access.lost or self._lost_seen:
+            return False
+        err("No message was sent." + (" Start `coco` again to work in your login workspace." if self.interactive else ""))
+        return True
+
     async def _turn(
         self, text: str, failed: _FailedTurn | None = None, first: dict | None = None, request: dict | None = None
     ) -> int | None:
@@ -838,8 +853,7 @@ class Repl:
         With `request`, the turn sends that frame in place of a message: it asks the server for a card.
         """
         self._failed = None  # as on the server: a new turn ends what could be retried
-        if not self.interactive and self.access.lost:  # a script wrote this for the lost workspace
-            err("No message was sent.")
+        if self._moved():
             return Exit.BACKEND
         if self._owed is not None or self._owed_first:
             # a cancelled turn's late complete would end this one on a reused socket: start on a fresh one

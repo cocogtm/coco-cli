@@ -333,6 +333,43 @@ def test_a_message_for_a_lost_workspace_is_not_sent_elsewhere(server, chat, fake
     assert sent == [("t-2", "one")]
 
 
+@pytest.mark.parametrize("after", ["two", "/attach"])
+def test_a_loss_that_a_command_finds_ends_the_chat(server, chat, fake_ws, tmp_path, after) -> None:
+    server.choose()
+    (tmp_path / "leads.csv").write_text("a,b\n1,2\n")
+    repl = None
+
+    def lines():
+        yield "one"
+        server.rows = [HOME]
+        repl.access.invalidate()  # as after 15 minutes: the next request refreshes and switches
+        yield "/credits"
+        yield after if after == "two" else f"/attach {tmp_path / 'leads.csv'}"
+
+    typed = lines()
+    repl = Repl(server.url, read_line=lambda _p: next(typed, "/quit"), interactive=True)
+    code = repl.run()
+    err = server.capsys.readouterr().err
+    assert code == Exit.BACKEND and err.count(_LOST) == 1 and "Start `coco` again" in err
+    assert [f["message"] for f in _chats(fake_ws)] == ["one"]
+    assert not [p for p in server.paths() if p.startswith("/api/files")]
+
+
+def test_a_loss_found_while_the_user_types_keeps_the_line_here(server, chat, fake_ws) -> None:
+    server.choose()
+
+    def typed(_prompt: str) -> str:
+        server.rows = [HOME]
+        repl.access.invalidate()
+        with pytest.raises(WorkspaceLost):  # a lookup in the background
+            repl.access.get()
+        return "for the team"
+
+    repl = Repl(server.url, read_line=typed, interactive=True)
+    assert repl.run() == Exit.BACKEND
+    assert "No message was sent" in server.capsys.readouterr().err and _chats(fake_ws) == []
+
+
 @pytest.fixture
 def lost(server, fake_ws, one_origin):  # noqa: F811
     server.url = one_origin
