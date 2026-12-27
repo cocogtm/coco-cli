@@ -838,7 +838,7 @@ class Repl:
         With `request`, the turn sends that frame in place of a message: it asks the server for a card.
         """
         self._failed = None  # as on the server: a new turn ends what could be retried
-        if not self.interactive and self.access is not None and self.access.lost:  # a script wrote this for the lost workspace
+        if not self.interactive and self.access.lost:  # a script wrote this for the lost workspace
             err("No message was sent.")
             return Exit.BACKEND
         if self._owed is not None or self._owed_first:
