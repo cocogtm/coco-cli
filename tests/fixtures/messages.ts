@@ -2,6 +2,8 @@
 
 export const CUSTOM_CHOICE_ID = '__custom__';
 export const CUSTOM_STRATEGY_OPTION_ID = '__custom__';
+/** COC-2450: a first-strategy pick with this option id means "Skip for now". */
+export const SKIP_STRATEGY_OPTION_ID = '__skip__';
 
 export type StrategyActivationMode = 'run_now' | 'monitor' | 'not_now';
 
@@ -14,6 +16,8 @@ export interface ChatMessage {
   strategyId?: string;
   model?: string;
   autonomyMode?: 'safe' | 'ask' | 'autonomous';
+  /** `autonomyMode` is a remembered pick: apply it only if it is not looser than the account default. */
+  autonomyTightenOnly?: boolean;
   attachments?: FileAttachment[];
 }
 
@@ -122,6 +126,11 @@ export interface StrategyPickMessage {
   customAnswer?: string;
 }
 
+/** COC-2450: ask the backend to show the first-strategy card again. */
+export interface StrategyOptionsRequestMessage {
+  type: 'strategy_options_request';
+}
+
 export type ClientMessage =
   | ChatMessage
   | ApprovalResponseMessage
@@ -135,7 +144,8 @@ export type ClientMessage =
   | MultiSelectResponseMessage
   | CompositeResponseMessage
   | ScrapeReviewMessage
-  | StrategyPickMessage;
+  | StrategyPickMessage
+  | StrategyOptionsRequestMessage;
 
 // -- Server → Client --
 
@@ -514,6 +524,14 @@ export interface OnboardingCompleteMessage {
 export interface BalanceUpdateMessage {
   type: 'balance_update';
   balance: number;
+  seq?: number;
+}
+
+/** COC-2417: the model the server admitted this turn on (the pick or the chat's saved model). */
+export interface ChatModelMessage {
+  type: 'chat_model';
+  model: string;
+  conversationId?: string;
   seq?: number;
 }
 
@@ -981,6 +999,7 @@ export type ServerMessage =
   | OnboardingProgressMessage
   | OnboardingCompleteMessage
   | BalanceUpdateMessage
+  | ChatModelMessage
   | BudgetWarningMessage
   | ArtifactReadyMessage
   | ScrapeConfirmMessage
@@ -1016,6 +1035,7 @@ const SERVER_MESSAGE_TYPES = new Set([
   'onboarding_progress',
   'onboarding_complete',
   'balance_update',
+  'chat_model',
   'budget_warning',
   'artifact_ready',
   'scrape_confirm',
@@ -1965,6 +1985,8 @@ export function isServerMessage(value: unknown): value is ServerMessage {
       );
     case 'balance_update':
       return isFiniteNumber(value.balance);
+    case 'chat_model':
+      return isNonEmptyString(value.model) && isOptionalString(value.conversationId);
     case 'budget_warning':
       return (
         isBudgetTier(value.tier) &&
@@ -2020,6 +2042,12 @@ export interface ToolActivity {
 
 export type ApprovalResponseState = 'approved' | 'rejected' | 'cancelled' | 'expired';
 
+/**
+ * How an approved action ended. `finished` and `interrupted`: the turn ended and
+ * no result was linked to the card, so the card does not claim success.
+ */
+export type ApprovalOutcome = 'completed' | 'failed' | 'not_run' | 'finished' | 'interrupted';
+
 /** One action inside a multi-action approval card (COC-1933). */
 export interface ApprovalBatchMember {
   taskId: string;
@@ -2033,6 +2061,7 @@ export interface ApprovalBatchMember {
   repeat?: 'after_failure';
   /** Server answered `approval_expired` for this member. */
   expired?: boolean;
+  outcome?: ApprovalOutcome;
 }
 
 export interface ApprovalBatchData {
@@ -2054,6 +2083,7 @@ export interface ApprovalData {
   reflection?: string;
   toolCallId?: string;
   repeat?: 'after_failure';
+  outcome?: ApprovalOutcome;
   /** Present when this card groups several gated actions (COC-1933). The
    *  top-level fields mirror the first member. */
   batch?: ApprovalBatchData;

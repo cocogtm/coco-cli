@@ -192,6 +192,11 @@ def scrape_review_frame(card_id: str, profile: dict) -> dict:
     return {"type": "scrape_review", "cardId": card_id, "profile": profile}
 
 
+def strategy_options_request_frame() -> dict:
+    """Show the first-strategy card again (COC-2450); the server answers with the card or an error."""
+    return {"type": "strategy_options_request"}
+
+
 def strategy_pick_frame(
     card_id: str, option_id: str, save: bool | None = None, custom: str | None = None
 ) -> dict:

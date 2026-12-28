@@ -47,6 +47,7 @@ from coco.ws_client import (
     cancel_frame,
     chat_frame,
     classify_close,
+    strategy_options_request_frame,
 )
 
 _SIGNED_OUT = "not signed in; run `coco login`"
@@ -472,7 +473,7 @@ class Repl:
                     if name == "/stop-run":
                         cards.stop_run(self.access.request, self.conversation_id)
                         continue
-                    failed = None
+                    failed = request = None
                     if name:
                         try:
                             if name == "/retry":
@@ -495,6 +496,12 @@ class Repl:
                                     )
                             elif name == "/attach":
                                 runner.run(self._attach_from_library())
+                            elif name == "/strategies":
+                                if self.interactive:
+                                    request = strategy_options_request_frame()
+                                else:
+                                    out(f"the strategy choices need an interactive terminal. "
+                                        f"open in web: {self._card_url({})}")
                             elif name == "/download":
                                 self._download(runner, rest)
                             else:  # /open and /chats
@@ -505,11 +512,11 @@ class Repl:
                         except KeyboardInterrupt:  # at the picker, as at `> `
                             out("")
                             break
-                        if failed is None:
+                        if failed is None and request is None:
                             continue
                     try:
                         self._report("working")
-                        status = runner.run(self._turn(text, failed))
+                        status = runner.run(self._turn(text, failed, request=request))
                         while status is None and runner.run(self._run_may_start()):
                             status = runner.run(self._turn(cards.START_RUN))
                         if status is None and self._left_chat:
@@ -816,10 +823,13 @@ class Repl:
         if first is not None:
             self._handle_close(*first)
 
-    async def _turn(self, text: str, failed: _FailedTurn | None = None, first: dict | None = None) -> int | None:
+    async def _turn(
+        self, text: str, failed: _FailedTurn | None = None, first: dict | None = None, request: dict | None = None
+    ) -> int | None:
         """One turn; with `failed` the same turn again, as resendLastUserMessage of the web app.
 
         With `first`, a card that came without a message: the turn sends nothing and starts with that card.
+        With `request`, the turn sends that frame in place of a message: it asks the server for a card.
         """
         self._failed = None  # as on the server: a new turn ends what could be retried
         if self._owed is not None or self._owed_first:
@@ -831,10 +841,12 @@ class Repl:
         frame = self._chat_frame(text) if failed is None else {**failed.frame, "retryTurnId": failed.turn_id}
         if first is not None:
             frame = {}
+        if request is not None:
+            frame = request
         if failed is not None and self.conversation_id:  # the first turn of a chat, which has an id by now
             frame.pop("startNew", None)
             frame["conversationId"] = self.conversation_id
-        self._frame = frame
+        self._frame = frame if request is None else {}  # a request is nothing to retry
         self._new_chat = bool(frame.get("startNew"))
         self._first_chat = self._new_chat
         self._streamed = False
@@ -873,8 +885,9 @@ class Repl:
                     await self._client.send(frame)
                     if "attachments" in frame and failed is None:
                         self.attachments = []  # cleared only once the chat frame is out
-                    self._started = True
-                    self._new_chat = False
+                    if request is None:  # a request starts no chat
+                        self._started = True
+                        self._new_chat = False
                 await self._read_until_end(resume_pending=resume_sent, first=first)
                 first = None
             except asyncio.CancelledError:
@@ -1330,10 +1343,13 @@ class Repl:
                     self._leave_lost_chat()
                     return True
                 line = "error: " + (message if isinstance(message, str) else "")
+                hint = cards._r(frame.get("hint")) if frame.get("code") == onboarding.NO_OPTIONS else ""
                 code = frame.get("code")
                 if code is not None:
                     line += f" ({code})"
                 err(line)
+                if hint:
+                    err(hint)
                 if frame.get("turnId") is None and code in (*models.REFUSED, models.UNCHECKED):
                     self._leave_model(code)
                 else:
@@ -1352,7 +1368,10 @@ class Repl:
             if kind == "approval_needed":
                 self._crm_names.update(crmcard.names(frame))
             if isinstance(kind, str) and kind in cards.HANDLERS:
-                await self._card(kind, frame)
+                if await self._card(kind, frame):  # a skip: the server answers nothing, also no `complete`
+                    out(onboarding.SKIPPED)
+                    self.outcome = "complete"
+                    return True
                 continue
             if isinstance(kind, str) and cards.display(kind, frame, self._turn_state):
                 continue
@@ -1568,8 +1587,8 @@ class Repl:
         self._reading = False
         return line
 
-    async def _card(self, kind: str, frame: dict) -> None:
-        """Answer one card the user is shown; a failed send is an ordinary mid-turn close."""
+    async def _card(self, kind: str, frame: dict) -> bool | None:
+        """Answer one card the user is shown; a failed send is an ordinary mid-turn close. True: it ends the turn."""
         if self._cancelling:
             return
         state = self._turn_state
@@ -1612,7 +1631,7 @@ class Repl:
             replies = await self._on_thread(lambda: cards.HANDLERS[kind](frame, ask, state, **extra))
         except cards.Abort:
             if setup:
-                err(onboarding.PAUSED)
+                err(onboarding.left(frame))
             self._cancelling = True
             raise asyncio.CancelledError from None  # _turn -> _on_cancel: one bounded cancel and drain
         finally:
@@ -1645,6 +1664,7 @@ class Repl:
             finally:
                 stop.append(True)
         self._report("working")
+        return any(reply.get("optionId") == cards.SKIP for reply in replies)
 
     def _link(self, kind: str, frame: dict) -> None:
         if kind in self._turn_state.linked:
