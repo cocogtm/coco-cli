@@ -70,6 +70,10 @@ KNOWN_TYPES = frozenset(
 WRITE_CARDS = frozenset(
     {"approval_needed", "approval_batch_ready", "strategy_draft", "save_strategy"}
 )
+# mcp_approval_broker.py: DEFAULT_APPROVAL_TIMEOUT_SECONDS and MCP_APPROVAL_TASK_ID_PREFIX. The frame has no
+# expiry. A card of a batch has more time, but only until the batch is complete.
+_LIMIT = 45
+_LIMITED = "coco-mcp-write-"
 _FULL_PREVIEW = ("full_arguments_preview", "fullArgumentsPreview")
 _MAX_VALUE = 700
 _INTERNAL = frozenset({"type", "conversationId", "tenantId"})  # type has its own line
@@ -306,6 +310,12 @@ def _print(lines: list[str]) -> None:
         _out(line) if isinstance(line, _Plain) else out(line)
 
 
+def _say_limit(frames: list[dict], ask) -> None:
+    """Once, at the question, for the writes that the server drops after a time (all Coco CRM writes)."""
+    if ask is not reject_all and any(_s(frame.get("taskId")).startswith(_LIMITED) for frame in frames):
+        out(f"Answer within {_LIMIT} seconds. After that the request expires and does not run.")
+
+
 def _uncut(members: list[tuple[str, dict]]) -> list[str]:
     """The (heading, frame) cards that were cut, whole; empty when nothing was cut."""
     lines: list[str] = []
@@ -363,6 +373,7 @@ def approval_needed(frame: dict, ask, st: Turn) -> list[dict] | None:
         return []
     st.pending.pop(tid, None)
     _print(_approval_lines(frame))
+    _say_limit([frame], ask)
     kind = _classify(frame)
     if kind == "clarify":
         reply = _clarify(frame, ask)
@@ -417,6 +428,7 @@ def approval_batch_ready(frame: dict, ask, st: Turn) -> list[dict] | None:
     estimates = [m["estimatedCredits"] for m in live if _finite(m.get("estimatedCredits"))]
     if _finite(total := sum(estimates)) and total > 0:
         out(f"estimates together: {_estimate(total)}")
+    _say_limit(live, ask)
     if reject_only:
         out("batch has an unrecognised or missing action; can only reject")
         _, note = _decide(ask, "reject this batch? [n]o: ", _NO, uncut)

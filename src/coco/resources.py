@@ -345,7 +345,11 @@ def _confirm(args) -> int | None:
     if getattr(args, "repeat", None) is not None:
         cost = "estimated cost: one full agent turn each run"
         err(f"repeats: {args.repeat} (time zone: {args.timezone}); {cost}")
-    return confirm(_prompt(args), getattr(args, "yes", False))
+    yes = getattr(args, "yes", False)
+    if yes and args.cmd == "chats":  # the one command that --yes also answers on a terminal (COC-2436)
+        err(_YES)
+        return None
+    return confirm(_prompt(args), yes)
 
 
 def confirm(prompt: str, yes: bool) -> int | None:
