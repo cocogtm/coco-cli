@@ -9,7 +9,7 @@ import re
 import sys
 from collections.abc import Callable
 
-from coco import toolresult
+from coco import crmcard, toolresult
 from coco.markdown import Markdown
 
 _COCO_TOKEN = re.compile(r"coco\.token\.\S+")
@@ -273,10 +273,29 @@ def balance(value: float) -> str:
     return f"Available credits: {value:,}"
 
 
-def describe(frame: dict, web_url: str = "", command: str = "") -> str | None:
+def _result_line(tool: str, result: object, names: dict[str, str]) -> str:
+    label, text = toolresult.read(result)
+    data = toolresult.data(text) if label == "ok" else text
+    done = crmcard.finished(tool, data, names)
+    if done is not None:
+        return _cut(f"{done[0]} {_safe(done[1])}".strip())
+    if isinstance(data, str):
+        first = _safe(data.strip().split("\n")[0])
+    else:
+        first = " ".join(toolresult.words(redact_approval(data)).split())
+    return f"{label} {tool}: {_cut(first)}" if first else f"{label} {tool}"
+
+
+def _cut(line: str) -> str:
+    return line if len(line) <= 120 else line[:117] + "..."
+
+
+def describe(
+    frame: dict, web_url: str = "", command: str = "", names: dict[str, str] | None = None
+) -> str | None:
     """One short readable line for an activity frame; None when the frame lacks its key fields.
 
-    `command` is what saves the file of an `artifact_ready` frame.
+    `command` is what saves the file of an `artifact_ready` frame. `names`: see crmcard.names.
     """
     kind = frame.get("type")
     get = frame.get
@@ -286,10 +305,7 @@ def describe(frame: dict, web_url: str = "", command: str = "") -> str | None:
     if kind == "tool_progress" and _text(get("toolName")) and _safe(get("line")):
         return f"  {get('toolName')}: {_safe(get('line'))}"
     if kind == "tool_result" and _text(get("toolName")):
-        label, text = toolresult.read(get("result"))
-        first = _safe(text.split("\n")[0])
-        first = first if len(first) <= 120 else first[:117] + "..."
-        return f"{label} {get('toolName')}: {first}" if first else f"{label} {get('toolName')}"
+        return _result_line(get("toolName"), get("result"), names or {})
     if kind == "assistant_status" and _safe(get("content")):
         line = _safe(get("content"))
         return f"{line} (resets {_safe(get('resetsAt'))})" if _safe(get("resetsAt")) else line

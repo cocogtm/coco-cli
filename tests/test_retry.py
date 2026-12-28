@@ -7,7 +7,7 @@ import os
 import re
 
 import pytest
-from test_attach import _csv, _wire
+from test_attach import _calls, _count_uploads, _csv, _wire
 from test_contract import _source
 from test_line_editing import _ENTER, _Terminal
 from test_mode import backend, chat  # noqa: F401 - fixtures
@@ -264,6 +264,20 @@ def test_a_file_added_after_the_failure_waits_for_the_next_message(
     server.results = [_FAILED]
     chat("analyze", f"/attach {_csv(tmp_path)}", "/retry", "next", conversation="A")
     assert ["attachments" in frame for frame in server.frames] == [False, False, True]
+
+
+@pytest.mark.parametrize("retried", [False, True])
+def test_clear_deletes_only_a_file_that_no_message_has(
+    chat, server, fake_api, tmp_path, retried  # noqa: F811
+) -> None:
+    """A message that was not sent gives its file back: --clear deletes it, unless the first try has it (COC-2432)."""
+    _count_uploads(fake_api)
+    lost = {"type": "error", "message": "session_not_found", "turnId": None}
+    server.results = [_FAILED, lost] if retried else [lost]
+    lines = ["analyze", "/retry"] if retried else ["analyze"]
+    chat(f"/attach {_csv(tmp_path)}", *lines, "/attach --clear", conversation="A")
+    assert len(server.frames) == len(lines)
+    assert _calls(fake_api, "DELETE") == ([] if retried else ["/api/files/F1"])
 
 
 def test_without_a_terminal_there_is_only_the_error(chat, server, capsys) -> None:  # noqa: F811

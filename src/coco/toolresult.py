@@ -7,6 +7,7 @@ import re
 
 _UNCLEAR = ("unclear", "the result is not readable")
 _NO_REASON = "no reason given"
+_MAX_CELL = 60  # characters of one value in a result line
 _REFUSALS = {  # the stable codes of the approval gates; the text after them is written for the model
     "approval_denied": "not approved, so it did not run",
     "denied_by_user": "not approved, so it did not run",
@@ -72,6 +73,60 @@ def read(result: object) -> tuple[str, str]:
             return "failed", _reason(data)
         data = _parse(data.get("result"))
     return "ok", text
+
+
+def data(text: str) -> object:
+    """What an "ok" text holds: the JSON inside the {"result": ...} wrappers, else text. Not redacted yet."""
+    value = _json(text)
+    for _ in range(3):
+        if not isinstance(value, dict) or value.get("result") is None:
+            break
+        value = _json(value["result"])
+    return _filled(value)
+
+
+def _filled(value: object) -> object:
+    """Without the empty fields: the redaction would show `next_page_token: null` as a hidden secret."""
+    if not isinstance(value, dict):
+        return value
+    return {key: _filled(item) for key, item in value.items() if item is not None}
+
+
+def words(value: object) -> str:
+    """One line for an answer in JSON (redacted), never the JSON itself: `name: Acme, deals: 3` (the length)."""
+    for _ in range(3):  # {"deal": {...}}: the name of the one object says nothing more than the tool name
+        inner = _json(next(iter(value.values()))) if isinstance(value, dict) and len(value) == 1 else None
+        if not isinstance(inner, dict):
+            break
+        value = inner
+    if isinstance(value, list):
+        return f"{len(value)} item{'' if len(value) == 1 else 's'}"
+    if not isinstance(value, dict):
+        return value if isinstance(value, str) else json.dumps(value)
+    cells = []
+    for key in sorted(value, key=lambda key: key == "id"):  # the id last: it says the least
+        item = _json(value[key])
+        if isinstance(item, list):
+            cells.append(f"{key}: {len(item)}")
+        elif isinstance(item, str) and item.strip():
+            item = " ".join(item.split())
+            cells.append(f"{key}: {item if len(item) <= _MAX_CELL else item[: _MAX_CELL - 3] + '...'}")
+        elif isinstance(item, (bool, int, float)):
+            cells.append(f"{key}: {json.dumps(item)}")
+    return ", ".join(cells)
+
+
+def _json(value: object) -> object:
+    """The object or the list that a text holds; the text itself when it is not JSON."""
+    if not isinstance(value, str) or value.lstrip()[:1] not in ("{", "["):
+        return value
+    if value.lstrip()[0] == "{":
+        found = _parse(value)
+        return value if found is _BROKEN else found
+    try:
+        return json.loads(value)  # the whole text: "[1] see below" is not a list
+    except (ValueError, RecursionError):
+        return value
 
 
 def _unwrap(result: str) -> str:

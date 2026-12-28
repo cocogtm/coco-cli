@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import signal
 import sys
 import threading
@@ -16,6 +17,7 @@ from coco import (
     cards,
     credits,
     creds,
+    crmcard,
     filecmds,
     files,
     herdr,
@@ -201,6 +203,10 @@ class Repl:
         self._company = ""  # comes with the account default, so only a new chat has it
         self._chosen: str | None = None  # the last /mode of this session: new chats start in it
         self.attachments: list[dict] = []
+        self._uploads: dict[tuple[str, str], dict] = {}  # (name, sha256): the upload of this session
+        self._unsent: set[str] = set()  # the uploads that no message has: `/attach --clear` deletes them
+        self._sent_now: set[str] = set()  # the ones that went with the message of this turn
+        self._crm_names: dict[str, str] = {}  # of the CRM write cards, for the result lines
         self._files: list[dict] = []  # what Coco made in this chat, for /download
         self._known_reviews: set[str] = set()  # counted at the start of a chat, or queued below
         self._sent_reviews: list[reviews.Review] = []  # sent by the server, asked after the turn
@@ -835,6 +841,7 @@ class Repl:
         self._turn_state = cards.Turn(setup=self._turn_state.setup)
         self._cancelling = False
         self._sent_files = frame.get("attachments", [])
+        self._sent_now = set()
         self._left_chat = False
         self.answer, self.outcome = [], None
         end_answer()  # a stopped answer may hold an unfinished line
@@ -860,6 +867,9 @@ class Repl:
             try:
                 if not sent:
                     sent = self.sent = True  # a send that raises may already have written it: never resend
+                    # ... and its files may be in a saved message: only `_say_not_sent` makes them deletable again
+                    self._sent_now = self._unsent & {item["fileId"] for item in self._sent_files}
+                    self._unsent -= self._sent_now
                     await self._client.send(frame)
                     if "attachments" in frame and failed is None:
                         self.attachments = []  # cleared only once the chat frame is out
@@ -1339,6 +1349,8 @@ class Repl:
                 return True
             if self._bootstrap_notice(frame):  # not this turn's
                 continue
+            if kind == "approval_needed":
+                self._crm_names.update(crmcard.names(frame))
             if isinstance(kind, str) and kind in cards.HANDLERS:
                 await self._card(kind, frame)
                 continue
@@ -1353,7 +1365,7 @@ class Repl:
                 if expired is not None and expired not in self._expired:
                     self._expired.append(expired)
                 command = self._add_file(frame) if kind == "artifact_ready" else ""
-                notice(kind, describe(frame, self._card_url(frame), command))
+                notice(kind, describe(frame, self._card_url(frame), command, self._crm_names))
             else:
                 self._link(kind, frame)
 
@@ -1385,6 +1397,7 @@ class Repl:
         if self._sent_files:
             later = [item for item in self.attachments if item not in self._sent_files]
             self.attachments = [*self._sent_files, *later]  # `later`: added before a /retry
+            self._unsent |= self._sent_now
             err("The attached files stay ready for the next message.")
 
     def _leave_model(self, code: str) -> None:
@@ -1804,9 +1817,7 @@ class Repl:
 
     def _attach(self, path: str) -> None:
         if path == "--clear":
-            names = ", ".join(filecmds.shown({"name": x["displayName"]}) for x in self.attachments)
-            out(f"removed from your next message: {names}" if names else "no file is queued")
-            self.attachments = []
+            self._clear_attachments()
             return
         if path == "":
             if not self.attachments:
@@ -1817,16 +1828,55 @@ class Repl:
             return
         self._upload(files.attach_path(path))  # only the typed /attach; `coco ask` gets the path from the shell
 
+    def _clear_attachments(self) -> None:
+        """Empty the queue, and delete what this session uploaded only for it. A file of the library stays."""
+        queued, self.attachments = self.attachments, []
+        if not queued:
+            out("no file is queued")
+        for item in queued:
+            file_id, name = item["fileId"], filecmds.shown({"name": item["displayName"]})
+            if file_id not in self._unsent:  # from the library, or an earlier message has it
+                out(f"removed from your next message: {name}")
+                continue
+            self._unsent.discard(file_id)
+            self._uploads = {key: up for key, up in self._uploads.items() if up["fileId"] != file_id}
+            try:
+                filecmds.delete(self.access, file_id)
+            except (ApiError, AuthError) as exc:
+                if getattr(exc, "status", None) != 404:  # 404: it is gone already
+                    out(f"removed from your next message: {name}")
+                    err(f"{name} is still in Coco: {exc}. To delete it: coco files delete {file_id}")
+                    continue
+            out(f"removed from your next message and deleted from Coco: {name}")
+
     def _upload(self, path: str) -> Exception | None:
-        """Add a file of this computer to the next message; the error when it cannot be added."""
+        """Add a file of this computer to the next message; the error when it cannot be added.
+
+        The same file (name and content) is uploaded once in a session."""
         try:
-            item = files.upload(self.access.app, self.access.get(), path)
+            data, name = files.read_csv(path)
+            key = (name, hashlib.sha256(data).hexdigest())
+            item = self._uploads.get(key)
+            if item is not None and item["fileId"] in [queued["fileId"] for queued in self.attachments]:
+                out(f"already attached: {name}")
+                return None
+            if item is None or not self._in_coco(item["fileId"]):
+                item = files.upload(self.access.app, self.access.get(), data, name)
+                self._uploads[key] = item
+                self._unsent.add(item["fileId"])
         except (files.AttachError, AuthError, ApiError) as exc:
             err(f"cannot attach: {exc}")
             return exc
         self.attachments.append(item)
         out(f"attached: {item['displayName']} ({item['sizeBytes']} bytes)")
         return None
+
+    def _in_coco(self, file_id: str) -> bool:
+        """False also when the list does not load: one more upload is better than a message without its file."""
+        try:
+            return file_id in [row["fileId"] for row in filecmds.library(self.access, _LOAD_TIMEOUT)]
+        except (ApiError, AuthError):
+            return False
 
     def _chat_frame(self, message: str) -> dict:
         extra: dict = {}

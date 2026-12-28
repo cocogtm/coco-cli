@@ -205,13 +205,33 @@ NOT_APPROVED = "not approved, so it did not run"
         ({"error": {}}, "failed t: no reason given"),
         ({"isError": True, "result": "row 3 is wrong\nmore"}, "failed t: row 3 is wrong"),
         ('{"error": "boom"}\n\n[note: called twice]', "failed t: boom"),
-        ("[1, 2]", "ok"),
+        ("[1, 2]", "ok t: 2 items"),
+        # an answer in JSON: short words, never the JSON itself (COC-2432)
+        ({"result": json.dumps({"id": "d1", "name": "Acme", "tags": ["a", "b"], "owner": {"id": "o1"}}, indent=1)},
+         "ok t: name: Acme, tags: 2, id: d1"),
+        (_stored({"deals": [{"id": "d1"}], "next_page_token": None, "has_more": False}),
+         "ok t: deals: 1, has_more: false"),
+        ({"result": {"deal": {"stage_name": "Won\nbig"}}}, "ok t: stage_name: Won big"),
+        ({"result": "12 deals\nmore"}, "ok t: 12 deals"),
+        ({"result": '[{"id": 1}]'}, "ok t: 1 item"),
+        ({"data": '{"a": "b"}', "total": 3}, "ok t: total: 3"),
+        ({"result": "{}"}, "ok t"),
+        ({}, "ok t"),
+        ("[note] 3 rows", "ok t: [note] 3 rows"),
     ],
 )
 def test_a_tool_line_follows_the_rules_of_the_web_app(result, line) -> None:
     shown = _line(result if isinstance(result, str) else json.dumps(result))
     assert shown is not None
     assert shown.startswith("ok t: ") if line == "ok" else shown == line
+
+
+def test_a_short_result_keeps_secrets_hidden() -> None:
+    data = {"password": "hunter2xyz", "accessToken": "S1x", "inner": {"apiKey": "S2x"}, "rows": 2}
+    for result in (data, {"result": json.dumps(data)}, _stored({"result": json.dumps(data)})):
+        line = _line(json.dumps(result) if isinstance(result, dict) else result)
+        assert line == "ok t: password: [redacted], accessToken: [redacted], rows: 2"
+    assert _line({"note": "password=hunter2xyz", "rows": 2}) == "ok t: note: password=[redacted], rows: 2"
 
 
 @pytest.mark.parametrize("result", ['{"error": "bo', '{"result": "{\\"ok\\": fal"}', None, 5, ["x"]])

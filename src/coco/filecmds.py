@@ -239,6 +239,13 @@ def _receive(app: str, url: object, handle, row: dict) -> int:
     return count
 
 
+def delete(access: AccessToken, file_id: str) -> object:
+    answer = access.request("DELETE", f"/api/files/{resources._quote(file_id)}")
+    if not (isinstance(answer, dict) and answer.get("success") is True):
+        raise FileError("the server did not confirm the delete; look at `coco files list`")
+    return answer
+
+
 # --- the commands --------------------------------------------------------------------------
 
 
@@ -311,9 +318,10 @@ def _change(access: AccessToken, args, row: dict, text: str, method: str, body, 
     stopped = resources.confirm(f"{text}? [y/N] ", args.yes)
     if stopped is not None:
         return stopped
-    answer = access.request(method, f"/api/files/{resources._quote(row['fileId'])}", body)
-    if method == "DELETE" and not (isinstance(answer, dict) and answer.get("success") is True):
-        raise FileError("the server did not confirm the delete; look at `coco files list`")
+    if method == "DELETE":
+        answer = delete(access, row["fileId"])
+    else:
+        answer = access.request(method, f"/api/files/{resources._quote(row['fileId'])}", body)
     if args.json:
         resources.print_json(answer)
     else:

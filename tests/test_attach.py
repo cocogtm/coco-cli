@@ -222,3 +222,144 @@ def test_a_file_without_read_permission_says_so(tmp_path) -> None:
     path.chmod(0)
     with pytest.raises(files.AttachError, match=f"^no permission to read: {re.escape(str(path))}$"):
         files.read_csv(str(path))
+
+
+# --- one upload for each file, and none left after --clear (COC-2432) --------------------------
+
+
+def _count_uploads(api, deleted=(200, {"success": True})) -> None:
+    """Each upload gets its own id: F1, F2, ... and can be listed until it is deleted."""
+    ids: list[str] = []
+    gone: list[str] = []
+
+    def create(_req):
+        file_id = f"F{len(ids) + 1}"
+        ids.append(file_id)
+        api.handlers[f"/put/{file_id}"] = lambda _r: (200, {})
+        api.handlers[f"/api/files/{file_id}/complete"] = lambda _r: (200, {"id": file_id})
+
+        def delete(_r):
+            if deleted[0] == 200:
+                gone.append(file_id)
+            return deleted
+
+        api.handlers[f"/api/files/{file_id}"] = delete
+        return 201, {"fileId": file_id, "uploadUrl": f"{api.url}/put/{file_id}"}
+
+    api.handlers["/api/files/uploads"] = create
+    api.handlers["/api/files"] = lambda _r: (200, {"files": [
+        {"fileId": i, "originalFilename": "leads.csv", "status": "ready"} for i in ids if i not in gone
+    ]})
+    api.gone = gone
+
+
+def _calls(api, method: str) -> list[str]:
+    return [r["path"] for r in api.requests if r["method"] == method and r["path"].startswith("/api/files")]
+
+
+def _sent_ids(frames: list[dict]) -> list[list[str]]:
+    return [[a["fileId"] for a in f.get("attachments", [])] for f in frames if f["type"] == "chat"]
+
+
+def test_clear_deletes_the_upload(drive, fake_api, tmp_path, capsys) -> None:
+    _count_uploads(fake_api)
+    path = _csv(tmp_path)
+    _c, frames, _p, _s = drive([], [], replies=0, mode=[f"/attach {path}", "/attach --clear", "/attach --clear"])
+    assert _calls(fake_api, "DELETE") == ["/api/files/F1"]
+    assert _sent_ids(frames) == [[]]
+    shown = capsys.readouterr().out
+    assert "removed from your next message and deleted from Coco: leads.csv" in shown
+    assert "no file is queued" in shown
+
+
+def test_a_file_that_was_cleared_is_uploaded_again(drive, fake_api, tmp_path) -> None:
+    _count_uploads(fake_api)
+    path = _csv(tmp_path)
+    _c, frames, _p, _s = drive([], [], replies=0, mode=[f"/attach {path}", "/attach --clear", f"/attach {path}"])
+    assert _calls(fake_api, "DELETE") == ["/api/files/F1"]
+    assert _sent_ids(frames) == [["F2"]]
+
+
+@pytest.mark.parametrize("answer", [(500, {}), (200, {})], ids=["error", "not-confirmed"])
+def test_a_delete_that_fails_is_said_and_the_file_is_not_sent(drive, fake_api, tmp_path, capsys, answer) -> None:
+    _count_uploads(fake_api, deleted=answer)
+    path = _csv(tmp_path)
+    _c, frames, _p, _s = drive([], [], replies=0, mode=[f"/attach {path}", "/attach --clear"])
+    assert _sent_ids(frames) == [[]]
+    shown = capsys.readouterr()
+    assert "leads.csv is still in Coco" in shown.err and "coco files delete F1" in shown.err
+    assert "removed from your next message: leads.csv" in shown.out
+
+
+def test_an_upload_that_is_gone_already_counts_as_deleted(drive, fake_api, tmp_path, capsys) -> None:
+    _count_uploads(fake_api, deleted=(404, {"detail": "file not found"}))
+    path = _csv(tmp_path)
+    drive([], [], replies=0, mode=[f"/attach {path}", "/attach --clear"])
+    shown = capsys.readouterr()
+    assert "still in Coco" not in shown.err
+    assert "removed from your next message and deleted from Coco: leads.csv" in shown.out
+
+
+def test_clear_never_deletes_a_file_of_the_library(drive, fake_api, tmp_path, capsys) -> None:
+    fake_api.handlers["/api/files"] = lambda _r: (200, {"files": [
+        {"fileId": "L1", "originalFilename": "old.csv", "status": "ready", "mimeType": "text/csv"}]})
+    drive([], [], replies=0, mode=["/attach --library", "1", "/attach --clear"])
+    assert _calls(fake_api, "DELETE") == []
+    assert "removed from your next message: old.csv" in capsys.readouterr().out
+
+
+def test_the_same_file_twice_is_one_upload(drive, fake_api, tmp_path, capsys) -> None:
+    _count_uploads(fake_api)
+    path = _csv(tmp_path)
+    _c, frames, _p, _s = drive([], [], replies=0, mode=[f"/attach {path}", f"/attach {path}"])
+    assert _calls(fake_api, "POST") == ["/api/files/uploads", "/api/files/F1/complete"]
+    assert _sent_ids(frames) == [["F1"]]
+    assert "already attached: leads.csv" in capsys.readouterr().out
+
+
+def test_a_changed_file_or_another_name_is_a_new_upload(drive, fake_api, tmp_path) -> None:
+    _count_uploads(fake_api)
+    first, other = _csv(tmp_path), _csv(tmp_path, "other.csv")
+    changed = tmp_path / "new"
+    changed.mkdir()
+    lines = [f"/attach {p}" for p in (first, other, _csv(changed, data=CSV + b"b@example.com\n"))]
+    _c, frames, _p, _s = drive([], [], replies=0, mode=lines)
+    assert _sent_ids(frames) == [["F1", "F2", "F3"]]
+
+
+def test_a_sent_file_is_used_again_and_clear_leaves_it(drive, fake_api, tmp_path) -> None:
+    """The first chat message has this file: a second one takes the same upload, and nothing deletes it."""
+    _count_uploads(fake_api)
+    path = _csv(tmp_path)
+    _c, frames, _p, _s = drive(
+        [], [f"/attach {path}", "again", f"/attach {path}", "/attach --clear"], replies=0, mode=[f"/attach {path}"]
+    )
+    assert _sent_ids(frames) == [["F1"], ["F1"]]
+    assert _calls(fake_api, "DELETE") == []
+
+
+def test_a_sent_file_that_is_no_longer_in_coco_is_uploaded_again(drive, fake_api, tmp_path) -> None:
+    _count_uploads(fake_api)
+    path = _csv(tmp_path)
+    fake_api.handlers["/api/files"] = lambda _r: (200, {"files": []})  # deleted in the web app
+    _c, frames, _p, _s = drive([], [f"/attach {path}", "again"], replies=0, mode=[f"/attach {path}"])
+    assert _sent_ids(frames) == [["F1"], ["F2"]]
+
+
+
+def test_clear_keeps_a_file_when_the_send_failed_after_the_write(drive, fake_api, tmp_path, monkeypatch) -> None:
+    """The server may have saved that message with its file, so the upload must stay in Coco."""
+    from coco.ws_client import WsClient, WsClosed
+
+    real_send = WsClient.send
+
+    async def write_then_fail(self, frame: dict) -> None:
+        await real_send(self, frame)
+        if frame.get("type") == "chat":
+            raise WsClosed("connection closed")
+
+    monkeypatch.setattr(WsClient, "send", write_then_fail)
+    _count_uploads(fake_api)
+    _c, frames, _p, _s = drive([], ["/attach --clear"], replies=0, mode=[f"/attach {_csv(tmp_path)}"])
+    assert _sent_ids(frames) == [["F1"]]
+    assert _calls(fake_api, "DELETE") == []
