@@ -192,12 +192,13 @@ def _post_json(
     timeout: float = 10,
     resource: bool = False,
     lines: bool = False,
+    extra: dict[str, str] | None = None,
 ) -> dict | list:
     """`resource` requests may surface the server's message; credential calls never do.
 
     `lines`: the answer is one JSON value on each line (NDJSON); the result is their list.
     """
-    headers = {"Accept": "application/json"}
+    headers = {**(extra or {}), "Accept": "application/json"}
     data = None
     if body is not None:
         data = json.dumps(body).encode("utf-8")
@@ -469,13 +470,15 @@ class AccessToken:
         query: dict | None = None,
         timeout: float = 10,
         lines: bool = False,
+        headers: dict[str, str] | None = None,
     ) -> dict | list:
+        """`headers` go out again unchanged after a 401, so an Idempotency-Key stays the same."""
         url = _with_query(_join(self.app, path), query)
         bearer = self.get()
         try:
             return _post_json(
                 url, body, bearer, method=method, allow_list=True, timeout=timeout,
-                resource=True, lines=lines,
+                resource=True, lines=lines, extra=headers,
             )
         except AuthError as err:
             if err.status != 401 or isinstance(err, InvalidGrant):
@@ -483,5 +486,5 @@ class AccessToken:
             self._pull()
             return _post_json(
                 url, body, self._token, method=method, allow_list=True, timeout=timeout,
-                resource=True, lines=lines,
+                resource=True, lines=lines, extra=headers,
             )

@@ -22,6 +22,7 @@ from coco import (
     openpage,
     resources,
     runs,
+    shares,
     workspaces,
 )
 from coco.config import ConfigError, Exit, resolve_app
@@ -210,6 +211,8 @@ def build_parser() -> argparse.ArgumentParser:
         "version", type=_version, help="number of the version, from `coco strategies versions`"
     )
 
+    shares.add_parsers(sub, _group, _read_parser, _write_parser, _STRATEGY)
+
     tasks = _group(sub, "tasks", "List, show, create and change tasks.")
     tasks_list = _read_parser(tasks, "list", "List your tasks.")
     tasks_list.add_argument(
@@ -392,6 +395,8 @@ def main(argv: list[str] | None = None) -> int:
             return filecmds.run(app, args)
         if args.cmd in ("actions", "beliefs"):
             return insights.run(app, args)
+        if args.cmd == "shares":
+            return shares.run(app, args)
         if args.cmd == "integrations":
             return integrations.run(app, args)
         if args.cmd == "ai-accounts":
