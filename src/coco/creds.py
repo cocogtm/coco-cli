@@ -11,7 +11,8 @@ from pathlib import Path
 from coco.config import ConfigError
 from coco.output import err
 
-_KEEP = ("refreshToken", "loginId", "name", "createdAt")
+_KEEP = ("refreshToken", "loginId", "name", "createdAt", "workspace")
+_WORKSPACE = ("orgId", "tenantId", "name")  # the choice of `coco workspace switch`
 _CORRUPT = "credentials file is unreadable or corrupt; fix or remove it"
 _UNWRITABLE = "cannot write credentials"
 
@@ -121,6 +122,32 @@ def save(app: str, entry: dict) -> None:
         store = {}
     store[app] = _keep(entry)
     _write_store(store)
+
+
+def workspace(entry: dict | None) -> dict | None:
+    """The workspace that the user chose; None is the workspace of the login.
+
+    A choice that is not readable is an error: the login workspace would be the wrong place for a write.
+    """
+    chosen = entry.get("workspace") if isinstance(entry, dict) else None
+    if chosen is None:
+        return None
+    if not isinstance(chosen, dict) or not all(isinstance(chosen.get(k), str) and chosen[k] for k in _WORKSPACE):
+        raise ConfigError("the workspace in the credentials file is not readable; run `coco login` again")
+    return {key: chosen[key] for key in _WORKSPACE}
+
+
+def choose_workspace(app: str, refresh_token: str, chosen: dict | None) -> bool:
+    """Keep the choice with its login; False when another login is stored by now."""
+    store = _read_store()
+    entry = store.get(app)
+    if entry is None or entry.get("refreshToken") != refresh_token:
+        return False
+    entry.pop("workspace", None)
+    if chosen is not None:
+        entry["workspace"] = {key: chosen[key] for key in _WORKSPACE}
+    _write_store(store)
+    return True
 
 
 def delete(app: str, only_if_refresh: str | None = None) -> bool:

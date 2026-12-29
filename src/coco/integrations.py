@@ -17,7 +17,7 @@ import webbrowser
 from dataclasses import dataclass
 
 from coco import cards, openpage, resources, strategies
-from coco.authapi import AccessToken, ApiError
+from coco.authapi import AccessToken, ApiError, WorkspaceLost
 from coco.config import Exit
 from coco.output import err, out
 
@@ -254,6 +254,8 @@ def _wait(
             return _SIGINT
         try:
             rows = [t for t in load(access) if t.name == tool.name]
+        except WorkspaceLost:
+            raise
         except ApiError as exc:  # the network can come back before the limit
             trouble = f" Last error: {exc}."
             continue

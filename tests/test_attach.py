@@ -155,6 +155,8 @@ def test_queue_kept_when_chat_send_fails(cfg_home) -> None:
     repl._client = Stub()  # type: ignore[assignment]
 
     class NoAuth:
+        lost = False
+
         def seconds_left(self) -> float:
             return 3600.0
 

@@ -20,6 +20,7 @@ from coco import (
     openpage,
     resources,
     runs,
+    workspaces,
 )
 from coco.config import ConfigError, Exit, resolve_app
 from coco.output import err
@@ -140,7 +141,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="print the link and ask for the code, for a computer without a browser",
     )
     _command(sub, "logout", "Sign out and revoke the login of this computer.")
-    _read_parser(sub, "whoami", "Show who is signed in: name, email and company.")
+    _read_parser(sub, "whoami", "Show who is signed in: name, email, company and workspace.")
+    workspaces.add_parser(_group(sub, "workspace", "List your workspaces and switch to another one."), _read_parser)
     _read_parser(sub, "credits", "Show your credit balance and the billing link.")
     open_parser = _command(sub, "open", "Open a page of the web app in the browser.")
     open_parser.add_argument(
@@ -368,6 +370,8 @@ def main(argv: list[str] | None = None) -> int:
             return commands.logout(app)
         if args.cmd == "whoami":
             return commands.whoami(app, as_json=args.json)
+        if args.cmd == "workspace":
+            return workspaces.run(app, args)
         if args.cmd == "credits":
             return credits.run(app, args.json)
         if args.cmd == "open":

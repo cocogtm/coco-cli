@@ -56,7 +56,7 @@ def guarded(app: str, work, *, access=None) -> int:
         if not isinstance(refresh, str) or refresh.strip() == "":
             err("not signed in")
             return Exit.AUTH
-        access = AccessToken(app, refresh)
+        access = AccessToken(app, refresh, workspace=creds.workspace(entry))
     try:
         return work(access)
     except AuthError as exc:

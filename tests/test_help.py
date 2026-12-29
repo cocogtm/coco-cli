@@ -151,14 +151,14 @@ def test_start_says_company_mode_and_help_once(chat, backend, fake_api, capsys) 
     assert "type /help" not in "\n".join(lines[1:])
 
 
-def test_the_start_line_needs_no_request_of_its_own(chat, backend, fake_api) -> None:  # noqa: F811
+def test_the_start_line_asks_only_for_the_settings_and_the_workspaces(chat, backend, fake_api) -> None:  # noqa: F811
     _settings(fake_api, companyName="Acme Inc")
     before: list[list[str]] = []
     chat(lambda: before.append([r["path"] for r in fake_api.requests]))
     beside = ("/pending", "/api/credits/")  # the review count and the balance run beside the prompt
     setup = "/api/users/u-1/status"  # the onboarding check, before the connect, as the web app at the start
     own = [p for p in before[0] if not any(part in p for part in beside) and p != setup]
-    assert own == ["/api/auth/cli/refresh", "/api/settings/u-1"]
+    assert sorted(own) == ["/api/auth/cli/refresh", "/api/settings/u-1", "/api/workspaces"]
 
 
 @pytest.mark.parametrize("name", [None, "", "  ", 7, ["x"]])

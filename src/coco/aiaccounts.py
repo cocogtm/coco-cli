@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from coco import resources
-from coco.authapi import AccessToken, ApiError, _post_json
+from coco.authapi import AccessToken, ApiError, WorkspaceLost, _post_json
 from coco.commands import _jwt_payload
 from coco.config import Exit
 from coco.output import _safe, err, out
@@ -262,6 +262,8 @@ def _wait(access: AccessToken, path: str, nonce: str, interval: float) -> int:
         _pause(min(delay, left))
         try:
             result = access.request("POST", path, {"nonce": nonce})
+        except WorkspaceLost:
+            raise
         except ApiError as exc:
             if exc.status is not None and exc.status < 500:
                 raise _refused(exc, CODEX, _NO_SIGN_IN) from None

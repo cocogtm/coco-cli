@@ -13,7 +13,9 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from coco.output import redact_text
+from coco import creds
+from coco.config import ConfigError
+from coco.output import _safe, err, redact_text
 
 
 class AuthError(Exception):
@@ -33,6 +35,13 @@ class ApiError(Exception):
 
 class ApiTimeout(ApiError):
     pass
+
+
+class WorkspaceLost(ApiError):
+    """The chosen workspace is gone. The request did not run: it was meant for that workspace."""
+
+
+_NOT_SENT = "This request was not sent. Repeat it to work in your login workspace."
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -308,16 +317,59 @@ def settings(app: str, user_id: str, access_token: str) -> dict:
     return result
 
 
-def _jwt_exp(token: str) -> float | None:
-    """`exp` of our own access JWT; no signature check, it is only a refresh hint."""
+def workspaces(app: str, access_token: str, timeout: float = 10) -> list[dict]:
+    """The workspaces of the signed-in user; the same rows for a token of each of them."""
+    data = _post_json(
+        _join(app, "/api/workspaces"), None, access_token, method="GET", timeout=timeout, resource=True
+    )
+    rows = data.get("workspaces") if isinstance(data, dict) else None
+    if not isinstance(rows, list):
+        raise ApiError("invalid response")
+    needed = ("workspace_id", "workspace_name", "org_id", "tenant_id")
+    return [r for r in rows if isinstance(r, dict) and all(isinstance(r.get(k), str) and r[k] for k in needed)]
+
+
+def switch(app: str, chosen: dict, access_token: str, timeout: float = 10) -> tuple[str, float]:
+    """(token, seconds) for another workspace. A token of a CLI login keeps its end time."""
+    data = _post_json(
+        _join(app, "/api/context/switch"),
+        {"orgId": chosen["orgId"], "tenantId": chosen["tenantId"]},
+        access_token,
+        timeout=timeout,
+        resource=True,
+    )
+    token, seconds = data.get("token"), data.get("expires_in")
+    if not isinstance(token, str) or token == "" or isinstance(seconds, bool) or not isinstance(seconds, (int, float)):
+        raise ApiError("invalid response")
+    if _place(token) != (chosen["orgId"], chosen["tenantId"]):
+        raise ApiError("the server opened another workspace")  # never work in the wrong one
+    return token, float(seconds)
+
+
+def in_workspace(rows: list[dict], place: tuple) -> dict | None:
+    return next((r for r in rows if (r["org_id"], r["tenant_id"]) == place), None)
+
+
+def _claims(token: str) -> dict:
+    """The payload of our own access JWT, without a signature check; empty when it is not readable."""
     parts = token.split(".")
     if len(parts) != 3:
-        return None
+        return {}
     try:
         payload = json.loads(base64.urlsafe_b64decode(parts[1] + "=" * (-len(parts[1]) % 4)))
     except (ValueError, UnicodeError):
-        return None
-    exp = payload.get("exp") if isinstance(payload, dict) else None
+        return {}
+    return payload if isinstance(payload, dict) else {}
+
+
+def _place(token: str) -> tuple:
+    claims = _claims(token)
+    return claims.get("org_id"), claims.get("tenant_id")
+
+
+def _jwt_exp(token: str) -> float | None:
+    """`exp` of our own access JWT; it is only a refresh hint."""
+    exp = _claims(token).get("exp")
     if isinstance(exp, bool) or not isinstance(exp, (int, float)):
         return None
     try:
@@ -328,14 +380,19 @@ def _jwt_exp(token: str) -> float | None:
 
 
 class AccessToken:
-    def __init__(self, app: str, refresh_token: str, clock=time.time) -> None:
+    def __init__(self, app: str, refresh_token: str, clock=time.time, workspace: dict | None = None) -> None:
+        """`workspace`: the choice of the user (creds.workspace); each refresh gives the login workspace."""
         self.app = app
+        self.workspace = workspace
+        self.lost = False  # the chosen workspace is gone: what is still sent was meant for it
+        self.login_is_fine = False  # after a loss: go on in the login workspace, else refuse each request
         self.refresh_token = refresh_token
         self.clock = clock
         self._token: str | None = None
         self._expiry = 0.0
 
     def _pull(self, timeout: float = 10) -> None:
+        end = time.monotonic() + timeout
         data = refresh(self.app, self.refresh_token, timeout)
         token = data.get("token")
         if not isinstance(token, str) or token == "":
@@ -344,8 +401,40 @@ class AccessToken:
             expires_in = float(data["expiresIn"])
         except (KeyError, TypeError, ValueError):
             raise ApiError("invalid response") from None
+        lost = self.lost and not self.login_is_fine  # found in another thread, or caught by the caller
+        if self.workspace is not None:
+            try:
+                token, expires_in = switch(self.app, self.workspace, token, max(0.1, end - time.monotonic()))
+            except (ApiError, AuthError) as exc:
+                if exc.status != 403:  # a passing failure: never go on in another workspace
+                    raise
+                self._check_lost(token, exc, max(0.1, end - time.monotonic()))
+                lost = True
         self._token = token
         self._expiry = self.clock() + expires_in
+        if lost:
+            raise WorkspaceLost(_NOT_SENT)
+
+    def _check_lost(self, token: str, refused: Exception, timeout: float) -> None:
+        """Leave the workspace when the server does not list it any more; else raise."""
+        rows = workspaces(self.app, token, timeout)
+        chosen = self.workspace
+        if in_workspace(rows, (chosen["orgId"], chosen["tenantId"])) is not None:
+            raise ApiError(f"could not open the workspace '{_safe(chosen['name'])}': {refused}")
+        self.leave(rows, token)
+
+    def leave(self, rows: list[dict], token: str) -> None:
+        """Back to the login workspace, here and on disk. Said at once: some callers show no error."""
+        lost, self.workspace, self.lost = self.workspace, None, True
+        home = in_workspace(rows, _place(token))
+        name = f": '{_safe(home['workspace_name'])}'" if home else ""
+        err(f"You have no access to the workspace '{_safe(lost['name'])}' any more. "
+            f"The CLI now uses your login workspace{name}.")
+        try:
+            if creds.workspace(creds.load(self.app)) == lost:  # not a choice of another terminal
+                creds.choose_workspace(self.app, self.refresh_token, None)
+        except ConfigError as exc:
+            err(str(exc))
 
     def seconds_left(self) -> float:
         """Lifetime left on the cached JWT: its own `exp`, else the server's `expiresIn`."""
@@ -362,6 +451,8 @@ class AccessToken:
         self._token = None
 
     def get(self, timeout: float = 10) -> str:
+        if self.lost and not self.login_is_fine:
+            raise WorkspaceLost(_NOT_SENT)
         now = self.clock()
         if self._token is None or self._expiry - now < 60:
             self._pull(timeout)

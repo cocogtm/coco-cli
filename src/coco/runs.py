@@ -13,7 +13,7 @@ from collections import Counter
 from datetime import UTC, datetime
 
 from coco import cards, resources, strategies, toolresult
-from coco.authapi import AccessToken, ApiError
+from coco.authapi import AccessToken, ApiError, WorkspaceLost
 from coco.config import Exit
 from coco.output import err, out
 
@@ -355,6 +355,8 @@ def _follow(access: AccessToken, ref: str, ident: str, as_json: bool) -> int:
     while True:
         try:
             found, events = _look(access, ref, ident)
+        except WorkspaceLost:
+            raise
         except ApiError as exc:  # the network can come back
             failures += 1
             refused = exc.status is not None and exc.status < 500 and exc.status not in (408, 429)
