@@ -19,6 +19,7 @@ from coco import (
     insights,
     integrations,
     login,
+    marketcmds,
     openpage,
     resources,
     runs,
@@ -89,7 +90,7 @@ def _no_echo(parser: argparse.ArgumentParser):
 def _version(text: str) -> int:
     digits = text.strip().lower().removeprefix("v")
     if not digits.isdecimal():
-        raise argparse.ArgumentTypeError("type a number from `coco strategies versions`")
+        raise argparse.ArgumentTypeError("type the number of a version, for example 3")
     return int(digits)
 
 
@@ -315,6 +316,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     files_rename.add_argument("name", help="the new name, at most 255 characters")
 
+    marketcmds.add_parsers(sub, _group, _read_parser, _write_parser, _version)
+
     tools = _group(sub, "integrations", "List, connect and disconnect the tools that Coco can use.")
     _read_parser(tools, "list", "List the tools, if they work, and why not.")
     for tool_parser in (
@@ -399,6 +402,8 @@ def main(argv: list[str] | None = None) -> int:
             return shares.run(app, args)
         if args.cmd == "integrations":
             return integrations.run(app, args)
+        if args.cmd in ("skills", "marketplace"):
+            return marketcmds.run(app, args)
         if args.cmd == "ai-accounts":
             return aiaccounts.run(app, args)
         if args.cmd == "settings":
