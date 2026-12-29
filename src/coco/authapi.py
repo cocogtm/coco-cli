@@ -41,6 +41,9 @@ class WorkspaceLost(ApiError):
     """The chosen workspace is gone. The request did not run: it was meant for that workspace."""
 
 
+_NOT_SENT = "This request was not sent. Repeat it to work in your login workspace."
+
+
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *a, **k):
         return None
@@ -381,7 +384,8 @@ class AccessToken:
         """`workspace`: the choice of the user (creds.workspace); each refresh gives the login workspace."""
         self.app = app
         self.workspace = workspace
-        self.lost = False  # the chosen workspace is gone: what a script still sends was meant for it
+        self.lost = False  # the chosen workspace is gone: what is still sent was meant for it
+        self.login_is_fine = False  # after a loss: go on in the login workspace, else refuse each request
         self.refresh_token = refresh_token
         self.clock = clock
         self._token: str | None = None
@@ -397,7 +401,7 @@ class AccessToken:
             expires_in = float(data["expiresIn"])
         except (KeyError, TypeError, ValueError):
             raise ApiError("invalid response") from None
-        lost = False
+        lost = self.lost and not self.login_is_fine  # found in another thread, or caught by the caller
         if self.workspace is not None:
             try:
                 token, expires_in = switch(self.app, self.workspace, token, max(0.1, end - time.monotonic()))
@@ -409,7 +413,7 @@ class AccessToken:
         self._token = token
         self._expiry = self.clock() + expires_in
         if lost:
-            raise WorkspaceLost("This request was not sent. Repeat it to work in your login workspace.")
+            raise WorkspaceLost(_NOT_SENT)
 
     def _check_lost(self, token: str, refused: Exception, timeout: float) -> None:
         """Leave the workspace when the server does not list it any more; else raise."""
@@ -447,6 +451,8 @@ class AccessToken:
         self._token = None
 
     def get(self, timeout: float = 10) -> str:
+        if self.lost and not self.login_is_fine:
+            raise WorkspaceLost(_NOT_SENT)
         now = self.clock()
         if self._token is None or self._expiry - now < 60:
             self._pull(timeout)

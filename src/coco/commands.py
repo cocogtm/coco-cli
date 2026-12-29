@@ -98,6 +98,7 @@ def _workspace_token(app: str, entry: dict) -> tuple[str, dict | None]:
     try:
         return access.get(), access.workspace
     except authapi.WorkspaceLost:  # said already; the login workspace is the answer now
+        access.login_is_fine = True
         return access.get(), None
 
 

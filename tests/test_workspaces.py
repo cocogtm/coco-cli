@@ -9,11 +9,13 @@ from __future__ import annotations
 import base64
 import json
 import time
+from types import SimpleNamespace
 
 import pytest
 from test_attach import _count_uploads as count_uploads
 from test_pty import one_origin  # noqa: F401 - a fixture
 
+from coco import aiaccounts, integrations, runs
 from coco.__main__ import main
 from coco.authapi import AccessToken, ApiError, ApiTimeout, WorkspaceLost
 from coco.config import Exit
@@ -236,6 +238,41 @@ def test_lost_access_stops_the_command_and_goes_back_to_the_login_workspace(serv
     code, _out, err = server.run("tasks", "create", "Call Ada", "--yes")
     assert (code, _LOST in err) == (Exit.OK, False)
     assert server.used == [("t-1", "Call Ada")]
+
+
+def test_a_loss_that_the_title_lookup_finds_stops_the_delete(server) -> None:
+    server.api.handlers["/api/conversations"] = lambda _req: (200, {"conversations": []})
+    server.api.handlers["/api/conversations/c-1"] = lambda _req: (200, {"success": True})
+    server.choose()
+    server.rows = [HOME]
+    code, _out, err = server.run("chats", "delete", "c-1", "--yes")
+    assert code == Exit.BACKEND and err.count(_LOST) == 1 and "not sent" in err
+    assert not [r for r in server.api.requests if r["method"] == "DELETE"]
+
+
+def test_after_a_loss_each_request_is_refused(server) -> None:
+    server.choose()
+    server.rows = [HOME]
+    access = AccessToken(server.url, "coco_cli_RT", workspace=CHOICE)
+    for _ in range(2):  # a caller that goes on after the error does not reach the login workspace
+        with pytest.raises(WorkspaceLost):
+            access.request("GET", "/api/tasks")
+    access.login_is_fine = True
+    assert server.tenant({"headers": {"Authorization": "Bearer " + access.get()}}) == "t-1"
+    assert "/api/tasks" not in server.paths()
+
+
+@pytest.mark.parametrize("wait", [
+    lambda access: integrations._wait(access, SimpleNamespace(name="x", title="X"), at_once=True),
+    lambda access: aiaccounts._wait(access, "/api/x", "nonce", 0),
+    lambda access: runs._follow(access, "todo:1", "r-1", False),
+])
+def test_a_loss_ends_a_wait_at_once(server, wait) -> None:
+    server.choose()
+    server.rows = [HOME]
+    with pytest.raises(WorkspaceLost):
+        wait(AccessToken(server.url, "coco_cli_RT", workspace=CHOICE))
+    assert server.paths().count(REFRESH) == 1
 
 
 @pytest.mark.parametrize("argv", [("workspace", "list"), ("whoami",)])

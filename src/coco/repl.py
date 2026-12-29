@@ -405,6 +405,7 @@ class Repl:
             return Exit.AUTH
         if self.access is None:
             self.access = AccessToken(self.app, refresh, workspace=creds.workspace(entry))
+        self.access.login_is_fine = self.interactive  # nothing is typed yet; a script is written already
         code = Exit.OK
         with asyncio.Runner() as runner:
             try:
@@ -431,6 +432,7 @@ class Repl:
                 except _Stop as stop:
                     return stop.code
                 self._lost_seen = self.interactive and self.access.lost
+                self.access.login_is_fine = self._lost_seen
                 if self.script is not None:
                     return self._answer_once(runner)
                 if self._setup and self._client is not None:
@@ -1930,8 +1932,6 @@ class Repl:
         """False also when the list does not load: one more upload is better than a message without its file."""
         try:
             return file_id in [row["fileId"] for row in filecmds.library(self.access, _LOAD_TIMEOUT)]
-        except WorkspaceLost:  # the upload would go to the login workspace
-            raise
         except (ApiError, AuthError):
             return False
 
