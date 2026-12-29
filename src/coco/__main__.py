@@ -15,6 +15,7 @@ from coco import (
     commands,
     credits,
     filecmds,
+    inbox,
     integrations,
     login,
     openpage,
@@ -284,6 +285,8 @@ def build_parser() -> argparse.ArgumentParser:
         pending_parser.add_argument("id", help=_PENDING)
         pending_parser.add_argument("--yes", action="store_true", help="has no effect here: the CLI always asks")
 
+    inbox.add_parser(_command, sub)
+
     chats = _group(sub, "chats", "List, show and delete chats.")
     chats_list = _read_parser(chats, "list", "List your chats, newest first.")
     chats_list.add_argument("--limit", type=int, help="how many, at most 200 (default 50)")
@@ -380,6 +383,8 @@ def main(argv: list[str] | None = None) -> int:
             return runs.run(app, args)
         if args.cmd in ("strategies", "tasks", "pending", "chats"):
             return resources.run(app, args)
+        if args.cmd == "inbox":
+            return inbox.run(app, args)
         if args.cmd == "files":
             return filecmds.run(app, args)
         if args.cmd == "integrations":
