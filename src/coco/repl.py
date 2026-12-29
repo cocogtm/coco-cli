@@ -1930,6 +1930,8 @@ class Repl:
         """False also when the list does not load: one more upload is better than a message without its file."""
         try:
             return file_id in [row["fileId"] for row in filecmds.library(self.access, _LOAD_TIMEOUT)]
+        except WorkspaceLost:  # the upload would go to the login workspace
+            raise
         except (ApiError, AuthError):
             return False
 

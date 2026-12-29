@@ -11,6 +11,7 @@ import json
 import time
 
 import pytest
+from test_attach import _count_uploads as count_uploads
 from test_pty import one_origin  # noqa: F401 - a fixture
 
 from coco.__main__ import main
@@ -353,6 +354,32 @@ def test_a_loss_that_a_command_finds_ends_the_chat(server, chat, fake_ws, tmp_pa
     assert code == Exit.BACKEND and err.count(_LOST) == 1 and "Start `coco` again" in err
     assert [f["message"] for f in _chats(fake_ws)] == ["one"]
     assert not [p for p in server.paths() if p.startswith("/api/files")]
+
+
+def test_a_loss_that_the_check_of_an_earlier_upload_finds_stops_the_next_upload(
+    server, chat, fake_ws, tmp_path
+) -> None:
+    server.choose()
+    count_uploads(server.api)
+    path = tmp_path / "leads.csv"
+    path.write_text("a,b\n1,2\n")
+    repl = None
+
+    def lines():
+        yield f"/attach {path}"
+        yield "one"
+        server.rows = [HOME]
+        repl.access.invalidate()
+        yield f"/attach {path}"
+
+    typed = lines()
+    repl = Repl(server.url, read_line=lambda _p: next(typed, "/quit"), interactive=True)
+    assert repl.run() == Exit.BACKEND
+    err = server.capsys.readouterr().err
+    assert err.count(_LOST) == 1 and "cannot attach" in err
+    assert [f["attachments"][0]["fileId"] for f in _chats(fake_ws)] == ["F1"]
+    uploads = [r for r in server.api.requests if r["path"] == "/api/files/uploads"]
+    assert [server.tenant(r) for r in uploads] == ["t-2"]
 
 
 def test_a_loss_found_while_the_user_types_keeps_the_line_here(server, chat, fake_ws) -> None:
